@@ -52,6 +52,20 @@ public class StudentExamController {
         return ResponseEntity.ok(studentExamService.getTodaysExams());
     }
 
+    @GetMapping("/active-exam")
+    public ResponseEntity<?> getActiveExam(Authentication auth) {
+        if (auth == null) {
+            return ResponseEntity.status(401).build();
+        }
+        AuthEntity student = authService.getCurrentUser(auth);
+        String activeKey = "proctorx:active_exam:" + student.getId();
+        Map<String, Object> existingLock = redisCacheService.get(activeKey, new TypeReference<Map<String, Object>>() {});
+        if (existingLock != null) {
+            return ResponseEntity.ok(Map.of("hasActiveExam", true, "activeExam", existingLock));
+        }
+        return ResponseEntity.ok(Map.of("hasActiveExam", false));
+    }
+
     @GetMapping("/live")
     public ResponseEntity<?> getLiveExams(
             @RequestParam(required = false) String date,

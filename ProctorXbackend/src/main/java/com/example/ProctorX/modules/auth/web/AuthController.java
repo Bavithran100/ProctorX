@@ -675,6 +675,9 @@ public class AuthController {
         }
 
         if (current.getRole() == AuthEntity.Role.COLLEGE_ADMIN) {
+            if (!Boolean.TRUE.equals(current.getApproved()) || !"ACTIVE".equalsIgnoreCase(current.getPaymentStatus())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "Your College Administrator account must be verified by Super Admin with an active subscription before approving users."));
+            }
             if (!Objects.equals(coordinator.getOrganizationId(), current.getOrganizationId()) &&
                 !Objects.equals(coordinator.getCollegeAdminId(), current.getId())) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "You can only approve coordinators in your own organization."));
@@ -700,6 +703,9 @@ public class AuthController {
         }
 
         if (current.getRole() == AuthEntity.Role.COLLEGE_ADMIN) {
+            if (!Boolean.TRUE.equals(current.getApproved()) || !"ACTIVE".equalsIgnoreCase(current.getPaymentStatus())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "Your College Administrator account must be verified by Super Admin with an active subscription before approving users."));
+            }
             if (!Objects.equals(student.getOrganizationId(), current.getOrganizationId()) &&
                 !Objects.equals(student.getCollegeAdminId(), current.getId())) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "You can only verify students in your own organization."));

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import Client from "../../shared/api/Client";
 import AppShell from "../../shared/components/AppShell";
@@ -81,6 +81,19 @@ export default function CodingQuestionPlan() {
 
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(false);
+
+  // Sync question count strictly from the Exam's single source of truth
+  useEffect(() => {
+    if (examId) {
+      Client.get(`/admin/exams/${examId}`)
+        .then((res) => {
+          if (res.data?.questionCount) {
+            setQuestionCount(Number(res.data.questionCount));
+          }
+        })
+        .catch((err) => console.warn("Failed to fetch exam specification:", err));
+    }
+  }, [examId]);
 
   const allowedPatterns = CANONICAL_DAG[selectedTopic] || ["TWO_POINTERS"];
 
@@ -303,12 +316,12 @@ Specifications: ${planningPrompt}`;
               </select>
             </div>
 
-            {/* Difficulty & Count */}
+            {/* Difficulty & Locked Exam Target */}
             <div>
               <label style={{ display: "block", fontSize: "11px", fontWeight: 700, color: "#94A3B8", marginBottom: 6, textTransform: "uppercase" }}>
-                Difficulty Tier & Count
+                Difficulty Tier & Problem Target
               </label>
-              <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <select
                   value={selectedDifficulty}
                   onChange={(e) => {
@@ -333,24 +346,24 @@ Specifications: ${planningPrompt}`;
                   <option value="HARD">HARD</option>
                 </select>
 
-                <select
-                  value={questionCount}
-                  onChange={(e) => setQuestionCount(Number(e.target.value))}
+                <div
                   style={{
-                    width: "80px",
-                    background: "rgba(0, 0, 0, 0.4)",
-                    border: "1px solid rgba(255, 255, 255, 0.15)",
-                    color: "#F8FAFC",
-                    padding: "8px 10px",
+                    background: "rgba(99, 102, 241, 0.15)",
+                    border: "1px solid rgba(99, 102, 241, 0.35)",
+                    color: "#A5B4FC",
+                    padding: "8px 14px",
                     borderRadius: "8px",
                     fontSize: "12px",
-                    outline: "none"
+                    fontWeight: 700,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    whiteSpace: "nowrap"
                   }}
+                  title="Question count is locked to the official exam configuration"
                 >
-                  {[1, 2, 3, 4, 5].map((cnt) => (
-                    <option key={cnt} value={cnt}>{cnt} Qs</option>
-                  ))}
-                </select>
+                  <span>🔒 {questionCount} {questionCount === 1 ? "Problem" : "Problems"}</span>
+                </div>
               </div>
             </div>
           </div>

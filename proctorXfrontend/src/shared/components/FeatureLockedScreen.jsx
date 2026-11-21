@@ -92,6 +92,17 @@ export default function FeatureLockedScreen({
         nextStep: "Contact campus administration or platform support."
       };
     }
+    if (lockType === "SUPER_ADMIN_APPROVAL_PENDING") {
+      return {
+        icon: "🛡️",
+        badge: "Super Admin Verification Pending",
+        badgeColor: "#A78BFA",
+        border: "rgba(167, 139, 250, 0.35)",
+        title: "Campus Administrator Verification Pending",
+        desc: featureDescription || "Your institution's subscription payment is active and confirmed! Your College Administrator account is currently awaiting security verification by the Super Administrator before campus management is unlocked.",
+        nextStep: "Awaiting verification from Super Administrator. You will be cleared shortly."
+      };
+    }
     if (lockType === "PAYMENT_REQUIRED") {
       return {
         icon: "💳",

@@ -96,6 +96,7 @@ export default function Dashboard() {
   const [adaptiveData, setAdaptiveData] = useState(null);
   const [todaysExams, setTodaysExams] = useState([]);
   const [isLoadingTelemetry, setIsLoadingTelemetry] = useState(true);
+  const [activeSession, setActiveSession] = useState(null);
 
   useEffect(() => {
     async function refreshAuthAndTelemetry() {
@@ -120,7 +121,7 @@ export default function Dashboard() {
           console.warn("Telemetry notice: Adaptive profile not available yet", e?.message);
         }
 
-        // Fetch today's scheduled assessments (if student or admin)
+        // Fetch today's scheduled assessments & detect ongoing active session (if student)
         if (res.data?.role === "STUDENT" || role === "STUDENT") {
           try {
             const examsRes = await Client.get("/student/exams/today");
@@ -129,6 +130,33 @@ export default function Dashboard() {
             }
           } catch (e) {
             // Ignored if unapproved or none scheduled
+          }
+
+          // Check for active institutional or adaptive training exam to allow instant rejoin
+          try {
+            const activeExamRes = await Client.get("/student/exams/active-exam");
+            if (activeExamRes.data?.hasActiveExam && activeExamRes.data?.activeExam) {
+              const ae = activeExamRes.data.activeExam;
+              setActiveSession({
+                type: ae.examType === "CODING" ? "CODING_EXAM" : "EXAM",
+                title: ae.title || "Proctored Examination",
+                examId: ae.examId,
+                resumeUrl: ae.examType === "CODING" ? `/exam/${ae.examId}/start-coding` : `/exam/${ae.examId}/start`
+              });
+            } else {
+              const activeAdaptiveRes = await Client.get("/adaptive/active-session");
+              if (activeAdaptiveRes.data?.hasActiveSession && activeAdaptiveRes.data?.session) {
+                const as = activeAdaptiveRes.data.session;
+                setActiveSession({
+                  type: "ADAPTIVE_TRAINING",
+                  title: `${as.targetSkill || "DSA"} Adaptive Training Session`,
+                  sessionId: as.id || as.sessionId,
+                  resumeUrl: `/adaptive-coach/training/${as.id || as.sessionId}`
+                });
+              }
+            }
+          } catch (err) {
+            console.warn("Active exam detection notice:", err?.message);
           }
         }
       } catch {
@@ -219,6 +247,53 @@ export default function Dashboard() {
   return (
     <AppShell title={getWelcomeTitle()} subtitle={getWelcomeSubtitle()} activeNav="/dashboard">
       <div className="dashboard-shell">
+        {/* ACTIVE EXAM / ADAPTIVE SESSION REJOIN BANNER */}
+        {activeSession && (
+          <div
+            className="card"
+            style={{
+              background: "linear-gradient(135deg, rgba(99, 102, 241, 0.22), rgba(16, 185, 129, 0.18))",
+              border: "1px solid rgba(99, 102, 241, 0.5)",
+              marginBottom: 24,
+              padding: "20px 24px",
+              boxShadow: "0 8px 32px rgba(99, 102, 241, 0.3)"
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 16 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <div style={{ width: 44, height: 44, borderRadius: "50%", background: "#6366F1", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "22px", color: "#FFF", boxShadow: "0 0 15px rgba(99, 102, 241, 0.5)" }}>
+                  ⚡
+                </div>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                    <strong style={{ color: "#F8FAFC", fontSize: "1.05rem" }}>
+                      Active Examination Session In Progress
+                    </strong>
+                    <span className="status-chip" style={{ background: "rgba(16, 185, 129, 0.2)", color: "#34D399", fontWeight: 700, fontSize: "0.72rem" }}>
+                      ● LIVE / UNFINISHED
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: "0.86rem", color: "#CBD5E1", lineHeight: 1.5 }}>
+                    You have an ongoing exam: <strong style={{ color: "#A5B4FC" }}>{activeSession.title}</strong>. Timers and proctoring telemetry remain active.
+                  </p>
+                </div>
+              </div>
+              <button
+                className="btn-primary-gradient"
+                onClick={() => navigate(activeSession.resumeUrl)}
+                style={{
+                  padding: "10px 22px",
+                  fontSize: "0.92rem",
+                  fontWeight: 700,
+                  boxShadow: "0 4px 16px rgba(16, 185, 129, 0.4)"
+                }}
+              >
+                🚀 Resume & Rejoin Exam Now →
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* INCOMPLETE PROFILE REMINDER BANNER */}
         {!profileCompleted && role !== "SUPER_ADMIN" && role !== "ADMIN" && (
           <div

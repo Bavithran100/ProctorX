@@ -1,5 +1,6 @@
 package com.example.ProctorX.Controller;
 
+import com.example.ProctorX.Entity.AuthEntity;
 import com.example.ProctorX.Entity.CodingQuestionEntity;
 import com.example.ProctorX.Entity.ExamEntity;
 import com.example.ProctorX.Entity.QuestionEntity;
@@ -15,7 +16,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/admin/exams")
-@PreAuthorize("hasAnyRole('ADMIN', 'COORDINATOR')")
+@PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
 public class ExamController {
 
     @Autowired
@@ -24,11 +25,20 @@ public class ExamController {
     @Autowired
     private com.example.ProctorX.Service.AuthService authService;
 
+    private boolean isUserAuthorized(AuthEntity user) {
+        if (user == null) return false;
+        AuthEntity.Role role = user.getRole();
+        return role == AuthEntity.Role.SUPER_ADMIN
+                || role == AuthEntity.Role.ADMIN
+                || role == AuthEntity.Role.COLLEGE_ADMIN
+                || role == AuthEntity.Role.COORDINATOR;
+    }
+
     // CREATE EXAM
     @PostMapping
     public ResponseEntity<?> createExam(@RequestBody ExamEntity exam, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         return ResponseEntity.ok(examService.createExam(exam, auth));
@@ -78,7 +88,7 @@ public class ExamController {
             @RequestBody QuestionEntity question,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         return ResponseEntity.ok(examService.addQuestion(examId, question));
@@ -91,7 +101,7 @@ public class ExamController {
             @PathVariable Long questionId,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         examService.deleteQuestion(examId, questionId);
@@ -102,7 +112,7 @@ public class ExamController {
     @PostMapping("/{examId}/questions/Publish")
     public ResponseEntity<?> publish(@PathVariable Long examId, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         return ResponseEntity.ok(examService.publish(examId));
@@ -115,10 +125,23 @@ public class ExamController {
             @RequestBody CodingQuestionEntity question,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         return ResponseEntity.ok(examService.addCodingQuestion(examId, question));
+    }
+
+    // BATCH SAVE / REPLACE ALL CODING QUESTIONS
+    @PostMapping("/{examId}/coding-questions/batch")
+    public ResponseEntity<?> replaceCodingQuestions(
+            @PathVariable Long examId,
+            @RequestBody List<CodingQuestionEntity> questions,
+            org.springframework.security.core.Authentication auth) {
+        var user = authService.getCurrentUser(auth);
+        if (!isUserAuthorized(user)) {
+            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        }
+        return ResponseEntity.ok(examService.replaceCodingQuestions(examId, questions));
     }
 
     // ADD TEST CASE TO EXISTING CODING QUESTION
@@ -129,7 +152,7 @@ public class ExamController {
             @RequestBody TestCaseEntity testCase,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         return ResponseEntity.ok(examService.addTestCaseToQuestion(examId, questionId, testCase));
@@ -142,7 +165,7 @@ public class ExamController {
             @PathVariable Long questionId,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         examService.deleteCodingQuestion(examId, questionId);

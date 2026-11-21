@@ -3326,6 +3326,72 @@ public class AdaptiveEngineService {
         return result;
     }
 
+    public List<Map<String, Object>> generateCodingExamQuestions(Map<String, Object> params, int count) {
+        String targetSkill = (String) params.getOrDefault("targetSkill", params.getOrDefault("concept", params.getOrDefault("topic", "ARRAYS_STRINGS")));
+        if (targetSkill != null && targetSkill.contains(" (")) {
+            targetSkill = targetSkill.substring(0, targetSkill.indexOf(" (")).trim();
+        }
+        targetSkill = AdaptiveConstants.normalizeDimension(targetSkill);
+        String pattern = (String) params.getOrDefault("pattern", "TWO_POINTERS");
+        pattern = AdaptiveConstants.normalizeDimension(pattern);
+        String difficulty = (String) params.getOrDefault("difficulty", "MEDIUM");
+        String learningObjective = (String) params.getOrDefault("learningObjective", "Master algorithmic decomposition with boundary safety");
+        String modality = (String) params.getOrDefault("modality", "AUTO");
+        String errorFocus = (String) params.getOrDefault("errorFocus", "OFF_BY_ONE");
+
+        List<Map<String, Object>> resultList = new ArrayList<>();
+        List<String> previousTitles = new ArrayList<>();
+
+        int targetTotal = Math.max(1, count);
+        for (int qIdx = 1; qIdx <= targetTotal; qIdx++) {
+            try {
+                AdaptiveTrainingQuestionEntity entity = generateSingleAdaptiveQuestionInternal(
+                        null, qIdx, targetSkill, pattern, 0.50, difficulty, learningObjective,
+                        0.25, 0.40, 0.75, errorFocus, modality, previousTitles
+                );
+                if (entity != null) {
+                    Map<String, Object> qMap = new LinkedHashMap<>();
+                    qMap.put("title", entity.getTitle());
+                    qMap.put("description", entity.getDescription());
+                    qMap.put("topic", entity.getTopic());
+                    qMap.put("pattern", entity.getPattern());
+                    qMap.put("difficulty", entity.getDifficulty());
+                    qMap.put("referenceSolution", entity.getCanonicalSolution());
+                    qMap.put("canonicalSolution", entity.getCanonicalSolution());
+                    qMap.put("allowedLanguage", "JAVA");
+                    qMap.put("testCases", parseTestCases(entity.getTestCasesJson()));
+                    resultList.add(qMap);
+                    previousTitles.add(entity.getTitle());
+                }
+            } catch (Exception e) {
+                log.warn("Sequential exam question synthesis notice on question [{}]: {}", qIdx, e.getMessage());
+            }
+        }
+
+        // Guaranteed fallback if Groq rate limited or timed out on any question
+        if (resultList.size() < targetTotal) {
+            List<AdaptiveTrainingQuestionEntity> fallbacks = createFallbackTrainingQuestions(
+                    null, targetSkill, difficulty, learningObjective, 0.25, 0.50, errorFocus
+            );
+            while (resultList.size() < targetTotal && !fallbacks.isEmpty()) {
+                AdaptiveTrainingQuestionEntity fb = fallbacks.remove(0);
+                Map<String, Object> qMap = new LinkedHashMap<>();
+                qMap.put("title", fb.getTitle() + " #" + (resultList.size() + 1));
+                qMap.put("description", fb.getDescription());
+                qMap.put("topic", fb.getTopic());
+                qMap.put("pattern", fb.getPattern());
+                qMap.put("difficulty", fb.getDifficulty());
+                qMap.put("referenceSolution", fb.getCanonicalSolution());
+                qMap.put("canonicalSolution", fb.getCanonicalSolution());
+                qMap.put("allowedLanguage", "JAVA");
+                qMap.put("testCases", parseTestCases(fb.getTestCasesJson()));
+                resultList.add(qMap);
+            }
+        }
+
+        return resultList;
+    }
+
     public Map<String, Object> testGenerateSingleAdaptiveQuestion(Map<String, Object> params) {
         String chosenModel = (String) params.getOrDefault("model", codingModel != null ? codingModel : "openai/gpt-oss-120b");
         String targetSkill = (String) params.getOrDefault("targetSkill", "ARRAYS_STRINGS");

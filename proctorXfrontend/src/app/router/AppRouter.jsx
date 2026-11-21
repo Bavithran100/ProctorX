@@ -104,9 +104,9 @@ function ProtectedRoute({ children, allowedRoles, requireApproval = true, featur
   let isApproved = isSuperOrAdmin;
   if (!isApproved) {
     if (role === "COLLEGE_ADMIN") {
-      isApproved = organizationPaymentStatus === "ACTIVE";
+      isApproved = organizationPaymentStatus === "ACTIVE" && Boolean(approved);
     } else if (role === "COORDINATOR") {
-      isApproved = Boolean(collegeAdminApproved);
+      isApproved = Boolean(collegeAdminApproved) || Boolean(approved);
     } else if (role === "STUDENT") {
       isApproved = Boolean(isFullyApproved);
     } else {
@@ -118,9 +118,14 @@ function ProtectedRoute({ children, allowedRoles, requireApproval = true, featur
     let computedLockType = "COLLEGE_APPROVAL_PENDING";
     let computedDesc = "Access to this feature requires verified institutional account approval.";
 
-    if (role === "COLLEGE_ADMIN" && organizationPaymentStatus !== "ACTIVE") {
-      computedLockType = "PAYMENT_REQUIRED";
-      computedDesc = "Institutional activation is pending. Complete plan selection and activation to unlock platform features.";
+    if (role === "COLLEGE_ADMIN") {
+      if (organizationPaymentStatus !== "ACTIVE") {
+        computedLockType = "PAYMENT_REQUIRED";
+        computedDesc = "Institutional activation is pending. Complete plan selection and activation to unlock platform features.";
+      } else if (!approved) {
+        computedLockType = "SUPER_ADMIN_APPROVAL_PENDING";
+        computedDesc = "Your campus subscription is confirmed active! Your College Administrator account is currently awaiting security verification by the Super Administrator before campus management is unlocked.";
+      }
     } else if (role === "COORDINATOR") {
       computedLockType = "COLLEGE_APPROVAL_PENDING";
       computedDesc = "Your coordinator account is awaiting verification by your College Administrator.";
@@ -188,7 +193,8 @@ export default function AppRouter() {
           path="/admin/create-exam"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
+              requireApproval={false}
               featureTitle="Create New Examination"
               featureDescription="Examination authoring and scheduling requires verified coordinator access."
             >
@@ -200,7 +206,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/add-questions"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
+              requireApproval={false}
               featureTitle="Question Catalog Authoring"
               featureDescription="Authoring and managing assessment questions requires coordinator approval."
             >
@@ -212,7 +219,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/generate-ai"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
+              requireApproval={false}
               featureTitle="AI Assessment Generator"
               featureDescription="AI challenge generation requires verified coordinator access."
             >
@@ -224,7 +232,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/coding-manual"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
+              requireApproval={false}
               featureTitle="Coding IDE Challenge Authoring"
               featureDescription="Coding challenge creation requires verified coordinator access."
             >
@@ -236,7 +245,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/coding-plan"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
+              requireApproval={false}
               featureTitle="Algorithm Blueprint Planning"
               featureDescription="Algorithmic problem planning requires verified coordinator access."
             >
@@ -248,7 +258,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/coding-ai"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
+              requireApproval={false}
               featureTitle="AI Coding Challenge Generator"
               featureDescription="AI algorithm generation requires verified coordinator access."
             >
@@ -449,7 +460,12 @@ export default function AppRouter() {
         <Route
           path="/adaptive-coach"
           element={
-            <ProtectedRoute allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]} requireApproval={false}>
+            <ProtectedRoute
+              allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              requireApproval={true}
+              featureTitle="AlgoCortex Adaptive Intelligence Hub"
+              featureDescription="Access to the 20-D Bayesian Cognitive Coach requires verified institutional enrollment."
+            >
               <AdaptiveCoach />
             </ProtectedRoute>
           }
@@ -457,7 +473,12 @@ export default function AppRouter() {
         <Route
           path="/adaptive-coach/diagnostic"
           element={
-            <ProtectedRoute allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]} requireApproval={false}>
+            <ProtectedRoute
+              allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              requireApproval={true}
+              featureTitle="Diagnostic Calibration Exam"
+              featureDescription="Initial Bayesian mastery baseline calibration requires verified institutional enrollment."
+            >
               <DiagnosticExam />
             </ProtectedRoute>
           }
@@ -465,7 +486,12 @@ export default function AppRouter() {
         <Route
           path="/adaptive-coach/training"
           element={
-            <ProtectedRoute allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]} requireApproval={false}>
+            <ProtectedRoute
+              allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              requireApproval={true}
+              featureTitle="Targeted Adaptive Training Arena"
+              featureDescription="Algorithmic problem practice and live Dual-AI review requires verified institutional enrollment."
+            >
               <AdaptiveTrainingExam />
             </ProtectedRoute>
           }
@@ -473,7 +499,12 @@ export default function AppRouter() {
         <Route
           path="/adaptive-coach/training/:sessionId"
           element={
-            <ProtectedRoute allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]} requireApproval={false}>
+            <ProtectedRoute
+              allowedRoles={["STUDENT", "ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              requireApproval={true}
+              featureTitle="Targeted Adaptive Training Arena"
+              featureDescription="Algorithmic problem practice and live Dual-AI review requires verified institutional enrollment."
+            >
               <AdaptiveTrainingExam />
             </ProtectedRoute>
           }

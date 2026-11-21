@@ -54,6 +54,7 @@ export default function AppShell({ children, title, subtitle, activeNav }) {
     if (role === "COLLEGE_ADMIN") {
       return [
         { label: "Dashboard", path: "/dashboard", icon: "dashboard" },
+        { label: "Create Exam", path: "/admin/create-exam", icon: "add_circle" },
         { label: "Coordinators & Quotas", path: "/admin/approve", icon: "how_to_reg" },
         { label: "Institution Activation", path: "/institution/activation", icon: "payments", badge: organizationPaymentStatus === "ACTIVE" ? undefined : "Action" },
         { label: "Plan & Billing", path: "/admin/billing", icon: "payments" },

@@ -47,8 +47,25 @@ public class AdaptiveCoachController {
         this.objectMapper = objectMapper;
     }
 
+    private boolean isUserAuthorized(AuthEntity user) {
+        if (user == null) return false;
+        if (user.getRole() == AuthEntity.Role.SUPER_ADMIN || user.getRole() == AuthEntity.Role.ADMIN) {
+            return true;
+        }
+        if (user.getRole() == AuthEntity.Role.COLLEGE_ADMIN) {
+            return Boolean.TRUE.equals(user.getApproved()) && "ACTIVE".equalsIgnoreCase(user.getPaymentStatus());
+        }
+        if (user.getRole() == AuthEntity.Role.COORDINATOR) {
+            return Boolean.TRUE.equals(user.getCollegeAdminApproved()) || !Boolean.FALSE.equals(user.getApproved());
+        }
+        if (user.getRole() == AuthEntity.Role.STUDENT) {
+            return user.isStudentFullyApproved() || Boolean.TRUE.equals(user.getApproved());
+        }
+        return false;
+    }
+
     @GetMapping("/profile")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> getAdaptiveProfile(Authentication auth) {
         if (auth == null) {
             return ResponseEntity.status(401).body(Map.of("message", "Unauthorized"));
@@ -60,7 +77,7 @@ public class AdaptiveCoachController {
     }
 
     @GetMapping("/activity-heatmap")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> getActivityHeatmap(Authentication auth) {
         if (auth == null) {
             return ResponseEntity.status(401).body(Map.of("message", "Unauthorized"));
@@ -71,17 +88,21 @@ public class AdaptiveCoachController {
     }
 
     @GetMapping("/diagnostic/questions")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> getDiagnosticQuestions(Authentication auth) {
         if (auth == null) {
             return ResponseEntity.status(401).body(Map.of("message", "Unauthorized"));
+        }
+        AuthEntity user = authService.getCurrentUser(auth);
+        if (!isUserAuthorized(user)) {
+            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         List<Map<String, Object>> questions = adaptiveEngineService.getDiagnosticQuestions();
         return ResponseEntity.ok(questions);
     }
 
     @PostMapping("/diagnostic/submit")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> submitDiagnosticExam(
             Authentication auth,
             @RequestBody Map<String, Object> payload) {
@@ -89,6 +110,9 @@ public class AdaptiveCoachController {
             return ResponseEntity.status(401).body(Map.of("message", "Unauthorized"));
         }
         AuthEntity user = authService.getCurrentUser(auth);
+        if (!isUserAuthorized(user)) {
+            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        }
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> submissions = (List<Map<String, Object>>) payload.getOrDefault("submissions", Collections.emptyList());
@@ -101,7 +125,7 @@ public class AdaptiveCoachController {
     }
 
     @PostMapping("/training/start")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> startTrainingSession(
             Authentication auth,
             @RequestBody(required = false) Map<String, Object> payload) {
@@ -109,6 +133,9 @@ public class AdaptiveCoachController {
             return ResponseEntity.status(401).body(Map.of("message", "Unauthorized"));
         }
         AuthEntity user = authService.getCurrentUser(auth);
+        if (!isUserAuthorized(user)) {
+            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        }
 
         // Global single active exam guard in Redis
         String activeKey = "proctorx:active_exam:" + user.getId();
@@ -182,7 +209,7 @@ public class AdaptiveCoachController {
     }
 
     @PostMapping("/training/run-and-save")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> runAndSaveQuestionProgress(
             Authentication auth,
             @RequestBody Map<String, Object> payload) {
@@ -203,7 +230,7 @@ public class AdaptiveCoachController {
     }
 
     @PostMapping("/training/submit")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> submitTrainingSession(
             Authentication auth,
             @RequestBody Map<String, Object> payload) {
@@ -228,7 +255,7 @@ public class AdaptiveCoachController {
     }
 
     @GetMapping("/history")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> getTrainingHistory(
             Authentication auth,
             @RequestParam(defaultValue = "10") int limit,
@@ -345,7 +372,7 @@ public class AdaptiveCoachController {
     }
 
     @GetMapping("/active-session")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> getActiveTrainingSession(Authentication auth) {
         if (auth == null) {
             return ResponseEntity.status(401).body(Map.of("message", "Unauthorized"));
@@ -356,7 +383,7 @@ public class AdaptiveCoachController {
     }
 
     @PostMapping("/training/reconnect")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> reconnectToTrainingSession(
             Authentication auth,
             @RequestBody Map<String, Object> payload) {
@@ -375,7 +402,7 @@ public class AdaptiveCoachController {
     }
 
     @PostMapping("/training/discard")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> discardTrainingSession(
             Authentication auth,
             @RequestBody Map<String, Object> payload) {
@@ -397,7 +424,7 @@ public class AdaptiveCoachController {
     }
 
     @PostMapping("/training/terminate-malpractice")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> terminateForMalpractice(
             Authentication auth,
             @RequestBody Map<String, Object> payload) {
@@ -420,7 +447,7 @@ public class AdaptiveCoachController {
     }
 
     @GetMapping("/assessment/official-radar")
-    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'COORDINATOR')")
+    @PreAuthorize("hasAnyRole('STUDENT', 'ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public ResponseEntity<?> getOfficialAssessmentRadar(Authentication auth) {
         if (auth == null) {
             return ResponseEntity.status(401).body(Map.of("message", "Unauthorized"));

@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -160,6 +161,35 @@ public class ExamService {
         }
 
         return codingQuestionRepository.save(question);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public List<CodingQuestionEntity> replaceCodingQuestions(Long examId, List<CodingQuestionEntity> questions) {
+        ExamEntity exam = examRepository.findById(examId)
+                .orElseThrow(() -> new RuntimeException("Exam not found"));
+
+        if (exam.getExamType() != ExamEntity.ExamType.CODING) {
+            throw new IllegalStateException("This exam does not accept coding questions");
+        }
+
+        List<CodingQuestionEntity> existing = codingQuestionRepository.findByExamId(examId);
+        if (existing != null && !existing.isEmpty()) {
+            codingQuestionRepository.deleteAll(existing);
+        }
+
+        List<CodingQuestionEntity> saved = new ArrayList<>();
+        long count = 0;
+        for (CodingQuestionEntity q : questions) {
+            if (count >= exam.getQuestionCount()) break;
+            q.setExam(exam);
+            q.setMarks(allocateQuestionMarks(exam, count));
+            if (q.getTestCases() != null) {
+                q.getTestCases().forEach(tc -> tc.setQuestion(q));
+            }
+            saved.add(codingQuestionRepository.save(q));
+            count++;
+        }
+        return saved;
     }
 
     public TestCaseEntity addTestCaseToQuestion(Long examId, Long questionId, TestCaseEntity testCase) {
