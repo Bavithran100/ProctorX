@@ -129,17 +129,19 @@ export default function UpcomingExams() {
                       <strong>{exam.duration} mins</strong>
                     </div>
                     <div className="meta-item">
-                      <span>Starts At</span>
-                      <strong style={{ fontSize: "0.78rem" }}>
-                        {new Date(exam.startTime).toLocaleDateString([], { month: "short", day: "numeric" })},{" "}
-                        {new Date(exam.startTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      <span>Total Marks</span>
+                      <strong>{exam.totalMarks || 100} Marks</strong>
+                    </div>
+                    <div className="meta-item">
+                      <span>Window Starts</span>
+                      <strong style={{ fontSize: "0.76rem" }}>
+                        {new Date(exam.startTime).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                       </strong>
                     </div>
-                    <div className="meta-item" style={{ gridColumn: "span 2" }}>
-                      <span>Closing Window</span>
-                      <strong style={{ fontSize: "0.78rem" }}>
-                        {new Date(exam.endTime.endsWith("Z") ? exam.endTime : exam.endTime + "Z").toLocaleDateString([], { month: "short", day: "numeric" })},{" "}
-                        {new Date(exam.endTime.endsWith("Z") ? exam.endTime : exam.endTime + "Z").toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    <div className="meta-item">
+                      <span>Window Ends</span>
+                      <strong style={{ fontSize: "0.76rem" }}>
+                        {new Date(exam.endTime).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                       </strong>
                     </div>
                   </div>

@@ -29,6 +29,8 @@ public class AdminMonitoringService {
     private final ExamSubmissionService submissionService;
     private final ExamRepository examRepository;
     private final ExamSubmissionRepository submissionRepository;
+    private final TenantAccessService tenantAccessService;
+    private final com.example.ProctorX.Repository.OrganizationRepository organizationRepository;
 
     /**
      * Retrieves currently active exam sessions for live monitoring.
@@ -50,11 +52,11 @@ public class AdminMonitoringService {
             return response;
         }
 
-        if (currentUser != null && currentUser.getRole() != AuthEntity.Role.ADMIN && Boolean.FALSE.equals(currentUser.getApproved())) {
+        if (currentUser != null && !tenantAccessService.isStaffAccountApproved(currentUser)) {
             return Collections.emptyList();
         }
 
-        // Filter sessions: strictly coordinator-owned AND strictly LIVE (active/waiting/interrupted before time ends)
+        // Filter sessions using 4-role tree: SUPER_ADMIN all, COLLEGE_ADMIN own college, COORDINATOR own exams & approved students
         List<ExamSessionEntity> filteredSessions = new ArrayList<>();
         for (ExamSessionEntity session : sessions) {
             if (session.getExam() == null || session.getStudent() == null) {
@@ -71,18 +73,8 @@ public class AdminMonitoringService {
                 continue;
             }
 
-            if (currentUser != null && currentUser.getRole() == AuthEntity.Role.COORDINATOR) {
-                ExamEntity exam = session.getExam();
-                boolean matchCreatedBy = exam.getCreatedBy() != null && exam.getCreatedBy().equalsIgnoreCase(currentUser.getEmail());
-                boolean matchCoordName = exam.getCoordinatorName() != null && (
-                        exam.getCoordinatorName().equalsIgnoreCase(currentUser.getName()) ||
-                        (currentUser.getName() != null && !currentUser.getName().isBlank() && exam.getCoordinatorName().equalsIgnoreCase(currentUser.getName())) ||
-                        (currentUser.getEmail() != null && currentUser.getEmail().toLowerCase().startsWith(exam.getCoordinatorName().toLowerCase()))
-                );
-
-                if (!matchCreatedBy && !matchCoordName) {
-                    continue;
-                }
+            if (currentUser != null && !tenantAccessService.canAccessSession(currentUser, session)) {
+                continue;
             }
             filteredSessions.add(session);
         }
@@ -129,6 +121,20 @@ public class AdminMonitoringService {
             Map<String, Long> eventBreakdown = eventBreakdownMap.getOrDefault(session.getId(), Collections.emptyMap());
 
             Map<String, Object> data = new HashMap<>();
+            Long orgId = tenantAccessService.resolveExamOrganizationId(session.getExam());
+            if (orgId == null) orgId = session.getStudent().getOrganizationId();
+            String orgName = session.getStudent().getOrganizationName() != null
+                    ? session.getStudent().getOrganizationName()
+                    : session.getStudent().getInstitution();
+            String orgCode = session.getStudent().getOrgCode();
+            if ((orgName == null || orgCode == null) && orgId != null) {
+                var orgOpt = organizationRepository.findById(orgId);
+                if (orgOpt.isPresent()) {
+                    if (orgName == null) orgName = orgOpt.get().getName();
+                    if (orgCode == null) orgCode = orgOpt.get().getOrgCode();
+                }
+            }
+
             data.put("sessionId", session.getId());
             data.put("studentId", session.getStudent().getId());
             data.put("studentName", session.getStudent().getName() != null ? session.getStudent().getName() : session.getStudent().getUsername());
@@ -136,6 +142,9 @@ public class AdminMonitoringService {
             data.put("username", session.getStudent().getUsername());
             data.put("institution", session.getStudent().getInstitution());
             data.put("department", session.getStudent().getDepartment());
+            data.put("organizationId", orgId);
+            data.put("organizationName", orgName);
+            data.put("orgCode", orgCode);
             data.put("examId", session.getExam().getId());
             data.put("examTitle", session.getExam().getTitle());
             data.put("coordinatorName", session.getExam().getCoordinatorName());
@@ -164,23 +173,23 @@ public class AdminMonitoringService {
      * authored by the coordinator, along with all attending candidates and their results.
      */
     @Transactional(readOnly = true)
-    public List<Map<String, Object>> getCoordinatorExamHistory(AuthEntity coordinator) {
+    public List<Map<String, Object>> getCoordinatorExamHistory(AuthEntity currentUser) {
+        if (currentUser != null && !tenantAccessService.isStaffAccountApproved(currentUser)) {
+            return Collections.emptyList();
+        }
         List<ExamEntity> allExams = examRepository.findAll();
 
         List<ExamEntity> filteredExams = allExams.stream()
                 .filter(exam -> {
-                    if (coordinator == null) return true;
-                    if (coordinator.getRole() == AuthEntity.Role.ADMIN) return true;
-
-                    // Strict coordinator matching
-                    boolean matchCreatedBy = exam.getCreatedBy() != null && exam.getCreatedBy().equalsIgnoreCase(coordinator.getEmail());
-                    boolean matchCoordName = exam.getCoordinatorName() != null && (
-                            exam.getCoordinatorName().equalsIgnoreCase(coordinator.getName()) ||
-                            (coordinator.getName() != null && !coordinator.getName().isBlank() && exam.getCoordinatorName().equalsIgnoreCase(coordinator.getName())) ||
-                            (coordinator.getEmail() != null && coordinator.getEmail().toLowerCase().startsWith(exam.getCoordinatorName().toLowerCase()))
-                    );
-
-                    return matchCreatedBy || matchCoordName;
+                    if (currentUser == null) return true;
+                    if (tenantAccessService.isSuperAdmin(currentUser)) {
+                        return exam.getStatus() == ExamEntity.ExamStatus.PUBLISHED;
+                    }
+                    if (tenantAccessService.isCollegeAdmin(currentUser)) {
+                        return exam.getStatus() == ExamEntity.ExamStatus.PUBLISHED
+                                && tenantAccessService.belongsToCollege(exam, currentUser);
+                    }
+                    return tenantAccessService.belongsToCoordinator(exam, currentUser);
                 })
                 .sorted(Comparator.comparing(ExamEntity::getStartTime, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
@@ -226,6 +235,14 @@ public class AdminMonitoringService {
                     for (ExamSubmissionEntity sub : submissions) {
                         AuthEntity student = sub.getStudent();
                         if (student == null) continue;
+                        if (currentUser != null && tenantAccessService.isCoordinator(currentUser)
+                                && !tenantAccessService.studentBelongsToCoordinator(student, currentUser)) {
+                            continue;
+                        }
+                        if (currentUser != null && tenantAccessService.isCollegeAdmin(currentUser)
+                                && !tenantAccessService.studentBelongsToCollege(student, currentUser)) {
+                            continue;
+                        }
 
                         int score = sub.getScore() != null ? sub.getScore() : 0;
                         int percentage = Math.round(((float) score / total) * 100);
@@ -253,6 +270,14 @@ public class AdminMonitoringService {
                     for (ExamSessionEntity session : sessions) {
                         AuthEntity student = session.getStudent();
                         if (student == null) continue;
+                        if (currentUser != null && tenantAccessService.isCoordinator(currentUser)
+                                && !tenantAccessService.studentBelongsToCoordinator(student, currentUser)) {
+                            continue;
+                        }
+                        if (currentUser != null && tenantAccessService.isCollegeAdmin(currentUser)
+                                && !tenantAccessService.studentBelongsToCollege(student, currentUser)) {
+                            continue;
+                        }
 
                         if (!attendeeMap.containsKey(student.getId())) {
                             int score = session.getCurrentScore();
@@ -290,6 +315,23 @@ public class AdminMonitoringService {
                     int totalScore = attendeeList.stream().mapToInt(a -> (int) a.get("score")).sum();
                     int avgScore = attendeeList.isEmpty() ? 0 : Math.round((float) totalScore / attendeeList.size());
 
+                    Long examOrgId = tenantAccessService.resolveExamOrganizationId(exam);
+                    String examOrgName = null;
+                    String examOrgCode = null;
+                    if (examOrgId != null) {
+                        var orgOpt = organizationRepository.findById(examOrgId);
+                        if (orgOpt.isPresent()) {
+                            examOrgName = orgOpt.get().getName();
+                            examOrgCode = orgOpt.get().getOrgCode();
+                        }
+                    } else {
+                        AuthEntity coord = tenantAccessService.resolveExamCoordinator(exam);
+                        if (coord != null) {
+                            examOrgName = coord.getOrganizationName() != null ? coord.getOrganizationName() : coord.getInstitution();
+                            examOrgCode = coord.getOrgCode();
+                        }
+                    }
+
                     Map<String, Object> examMap = new HashMap<>();
                     examMap.put("examId", exam.getId());
                     examMap.put("title", exam.getTitle());
@@ -303,6 +345,9 @@ public class AdminMonitoringService {
                     examMap.put("status", exam.getStatus() != null ? exam.getStatus().name() : "DRAFT");
                     examMap.put("coordinatorName", exam.getCoordinatorName());
                     examMap.put("createdBy", exam.getCreatedBy());
+                    examMap.put("organizationId", examOrgId);
+                    examMap.put("organizationName", examOrgName);
+                    examMap.put("orgCode", examOrgCode);
                     examMap.put("totalAttended", attendeeList.size());
                     examMap.put("averageScore", avgScore);
                     examMap.put("submissions", attendeeList);

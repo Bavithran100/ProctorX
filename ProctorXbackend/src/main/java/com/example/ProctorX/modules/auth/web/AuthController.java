@@ -55,6 +55,12 @@ public class AuthController {
     private com.example.ProctorX.Service.PasswordResetService passwordResetService;
 
     @Autowired
+    private com.example.ProctorX.Service.EmailService emailService;
+
+    @org.springframework.beans.factory.annotation.Value("${app.frontend.url:http://localhost:5173}")
+    private String frontendUrl;
+
+    @Autowired
     private ExamSubmissionService submissionService;
 
     @Autowired
@@ -629,28 +635,36 @@ public class AuthController {
     }
 
     @GetMapping("/admin/users")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
     public List<AuthEntity> getUsers(Authentication authentication) {
         if (authentication != null) {
             try {
                 AuthEntity current = authService.getCurrentUser(authentication);
+                if (current != null && current.getRole() == AuthEntity.Role.COORDINATOR) {
+                    return authRepository.findByCoordinatorIdAndRole(current.getId(), AuthEntity.Role.STUDENT);
+                }
                 if (current != null && current.getRole() == AuthEntity.Role.COLLEGE_ADMIN) {
                     List<AuthEntity> byAdminId = authRepository.findByCollegeAdminId(current.getId());
+                    List<AuthEntity> byOrgId = current.getOrganizationId() != null
+                            ? authRepository.findByOrganizationId(current.getOrganizationId())
+                            : List.of();
+                    Set<Long> ids = new HashSet<>();
+                    List<AuthEntity> filtered = new ArrayList<>();
+                    for (AuthEntity u : byOrgId) {
+                        if (ids.add(u.getId())) filtered.add(u);
+                    }
+                    for (AuthEntity u : byAdminId) {
+                        if (ids.add(u.getId())) filtered.add(u);
+                    }
                     if (current.getOrganizationName() != null && !current.getOrganizationName().trim().isEmpty()) {
-                        List<AuthEntity> all = authService.getUsers();
-                        Set<Long> ids = new HashSet<>();
-                        List<AuthEntity> filtered = new ArrayList<>();
-                        for (AuthEntity u : byAdminId) {
-                            if (ids.add(u.getId())) filtered.add(u);
-                        }
-                        for (AuthEntity u : all) {
+                        for (AuthEntity u : authService.getUsers()) {
                             if (current.getOrganizationName().equalsIgnoreCase(u.getOrganizationName()) ||
                                 current.getOrganizationName().equalsIgnoreCase(u.getInstitution())) {
                                 if (ids.add(u.getId())) filtered.add(u);
                             }
                         }
-                        return filtered;
                     }
-                    return byAdminId;
+                    return filtered;
                 }
             } catch (Exception ignored) {}
         }
@@ -658,8 +672,22 @@ public class AuthController {
     }
 
     @PutMapping("/admin/approve/{id}")
-    public ResponseEntity<?> approveUser(@PathVariable Long id) {
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    public ResponseEntity<?> approveUser(@PathVariable Long id, Authentication authentication) {
         authService.setApproval(id);
+        authRepository.findById(id).ifPresent(user -> {
+            AuthEntity actor = authentication != null ? authService.getCurrentUser(authentication) : null;
+            notifyAccountUpdate(
+                    user,
+                    actor,
+                    "Account Approved",
+                    "Your AlgoCortex Account Has Been Approved",
+                    "Your " + (user.getRole() != null ? user.getRole().name() : "User") + " account has been approved by platform administration.\n\n"
+                            + "You can now sign in and access your authorized workspace.",
+                    "Open Dashboard",
+                    "/dashboard"
+            );
+        });
         return ResponseEntity.ok(Map.of("message", "User approved successfully", "userId", id));
     }
 
@@ -687,6 +715,17 @@ public class AuthController {
         coordinator.setCollegeAdminApproved(true);
         coordinator.setApproved(true);
         authRepository.save(coordinator);
+
+        notifyAccountUpdate(
+                coordinator,
+                current,
+                "Coordinator Approved",
+                "Faculty Coordinator Access Granted",
+                "Your Faculty Coordinator profile has been verified by your College Administrator.\n\n"
+                        + "You can now create & publish MCQ/Coding exams, approve assigned students, and monitor live exam sessions.",
+                "Open Coordinator Dashboard",
+                "/dashboard"
+        );
 
         return ResponseEntity.ok(Map.of("success", true, "message", "Coordinator " + coordinator.getName() + " approved successfully!"));
     }
@@ -717,6 +756,19 @@ public class AuthController {
             student.setApproved(true);
         }
         authRepository.save(student);
+
+        boolean fullyCleared = student.isStudentFullyApproved();
+        notifyAccountUpdate(
+                student,
+                current,
+                fullyCleared ? "Enrollment Approved" : "Stage 1 Verified",
+                fullyCleared ? "Student Account Fully Approved" : "College Verification Complete — Select Coordinator",
+                fullyCleared
+                        ? "Your institutional verification and faculty clearance are both complete. You can now attend published live exams."
+                        : "Your College Administrator has completed Stage 1 verification.\n\nNext step: Sign in to your dashboard and select your Faculty Coordinator for final exam access.",
+                "Open Student Dashboard",
+                "/dashboard"
+        );
 
         return ResponseEntity.ok(Map.of("success", true, "message", "Student " + student.getName() + " verified by College Administrator!"));
     }
@@ -830,7 +882,56 @@ public class AuthController {
         }
         authRepository.save(student);
 
+        notifyAccountUpdate(
+                student,
+                coordinator,
+                "Enrollment Approved",
+                "Faculty Coordinator Clearance Granted",
+                "Your Faculty Coordinator (" + coordinator.getName() + ") has approved your enrollment.\n\n"
+                        + "You can now view and enter MCQ and Coding exams published by your coordinator.",
+                "Go to Live Exams",
+                "/todays-exams"
+        );
+
         return ResponseEntity.ok(Map.of("success", true, "message", "Student " + student.getName() + " cleared by Faculty Coordinator!"));
+    }
+
+    private void notifyAccountUpdate(
+            AuthEntity recipient,
+            AuthEntity actor,
+            String category,
+            String subject,
+            String message,
+            String actionText,
+            String path
+    ) {
+        if (recipient == null || recipient.getEmail() == null) {
+            return;
+        }
+        try {
+            String baseUrl = frontendUrl != null && !frontendUrl.isBlank()
+                    ? (frontendUrl.endsWith("/") ? frontendUrl.substring(0, frontendUrl.length() - 1) : frontendUrl)
+                    : "http://localhost:5173";
+            String normalizedPath = (path != null && path.startsWith("/")) ? path : ("/" + (path != null ? path : "dashboard"));
+            String collegeName = recipient.getOrganizationName() != null && !recipient.getOrganizationName().isBlank()
+                    ? recipient.getOrganizationName()
+                    : (recipient.getInstitution() != null && !recipient.getInstitution().isBlank()
+                        ? recipient.getInstitution()
+                        : "AlgoCortex Portal");
+            emailService.sendSystemNotificationEmail(
+                    recipient.getEmail(),
+                    recipient.getName(),
+                    category,
+                    subject,
+                    collegeName,
+                    actor != null ? actor.getName() : "AlgoCortex Administration",
+                    actor != null && actor.getRole() != null ? actor.getRole().name() : "ADMINISTRATION",
+                    message,
+                    actionText,
+                    baseUrl + normalizedPath,
+                    actor != null ? actor.getEmail() : null
+            );
+        } catch (Exception ignored) {}
     }
 
     private Map<String, Object> formatUserResponse(AuthEntity user) {

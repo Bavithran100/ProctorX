@@ -47,14 +47,12 @@ export default function AppShell({ children, title, subtitle, activeNav }) {
         { label: "Live Control Room", path: "/admin/monitor", icon: "radar", badge: "Live" },
         { label: "Exam History & Submissions", path: "/admin/exam-history", icon: "analytics" },
         { label: "Malpractice Audit", path: "/admin/malpractice", icon: "shield_alert" },
-        { label: "Compiler Settings", path: "/admin/compiler-settings", icon: "analytics" },
         { label: "My Profile", path: "/profile", icon: "profile" }
       ];
     }
     if (role === "COLLEGE_ADMIN") {
       return [
         { label: "Dashboard", path: "/dashboard", icon: "dashboard" },
-        { label: "Create Exam", path: "/admin/create-exam", icon: "add_circle" },
         { label: "Coordinators & Quotas", path: "/admin/approve", icon: "how_to_reg" },
         { label: "Institution Activation", path: "/institution/activation", icon: "payments", badge: organizationPaymentStatus === "ACTIVE" ? undefined : "Action" },
         { label: "Plan & Billing", path: "/admin/billing", icon: "payments" },
@@ -72,7 +70,6 @@ export default function AppShell({ children, title, subtitle, activeNav }) {
         { label: "Adaptive Coach", path: "/adaptive-coach", icon: "radar", badge: "AI" },
         { label: "Adaptive AI Lab", path: "/admin/adaptive-tester", icon: "science", badge: "Lab" },
         { label: "Compiler Settings", path: "/admin/compiler-settings", icon: "analytics" },
-        { label: "Create Exam", path: "/admin/create-exam", icon: "add_circle" },
         { label: "Live Control Room", path: "/admin/monitor", icon: "radar", badge: "Live" },
         { label: "Exam History & Submissions", path: "/admin/exam-history", icon: "analytics" },
         { label: "Malpractice Audit", path: "/admin/malpractice", icon: "shield_alert" },

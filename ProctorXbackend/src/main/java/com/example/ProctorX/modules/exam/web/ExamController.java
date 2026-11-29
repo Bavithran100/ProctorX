@@ -25,29 +25,38 @@ public class ExamController {
     @Autowired
     private com.example.ProctorX.Service.AuthService authService;
 
-    private boolean isUserAuthorized(AuthEntity user) {
-        if (user == null) return false;
-        AuthEntity.Role role = user.getRole();
-        return role == AuthEntity.Role.SUPER_ADMIN
-                || role == AuthEntity.Role.ADMIN
-                || role == AuthEntity.Role.COLLEGE_ADMIN
-                || role == AuthEntity.Role.COORDINATOR;
+    @Autowired
+    private com.example.ProctorX.Service.Impl.TenantAccessService tenantAccessService;
+
+    private boolean isApprovedCoordinator(AuthEntity user) {
+        return tenantAccessService.isCoordinator(user) && tenantAccessService.isStaffAccountApproved(user);
     }
 
-    // CREATE EXAM
+    private boolean canMutateExam(AuthEntity user, Long examId) {
+        if (!isApprovedCoordinator(user)) return false;
+        ExamEntity exam = examService.getExam(examId);
+        return tenantAccessService.belongsToCoordinator(exam, user);
+    }
+
+    // CREATE EXAM (Strictly COORDINATOR only)
     @PostMapping
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> createExam(@RequestBody ExamEntity exam, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!isApprovedCoordinator(user)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only approved coordinators can create examinations."));
         }
         return ResponseEntity.ok(examService.createExam(exam, auth));
     }
 
-    // GET EXAM DETAILS
+    // GET EXAM DETAILS (Scoped by tree: SUPER_ADMIN all, COLLEGE_ADMIN college, COORDINATOR own)
     @GetMapping("/{examId}")
-    public ResponseEntity<?> getExamDetails(@PathVariable Long examId) {
+    public ResponseEntity<?> getExamDetails(@PathVariable Long examId, org.springframework.security.core.Authentication auth) {
+        var user = authService.getCurrentUser(auth);
         ExamEntity exam = examService.getExam(examId);
+        if (!tenantAccessService.canAccessExam(user, exam)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Access denied for this examination."));
+        }
         int codingCount = exam.getCodingQuestions() != null ? exam.getCodingQuestions().size() : 0;
         int mcqCount = exam.getQuestions() != null ? exam.getQuestions().size() : 0;
         int actualCount = exam.getExamType() == ExamEntity.ExamType.CODING ? codingCount : mcqCount;
@@ -71,102 +80,131 @@ public class ExamController {
 
     // GET CODING QUESTIONS FOR EXAM
     @GetMapping("/{examId}/coding-questions")
-    public List<CodingQuestionEntity> getCodingQuestions(@PathVariable Long examId) {
-        return examService.getCodingQuestions(examId);
+    public ResponseEntity<?> getCodingQuestions(@PathVariable Long examId, org.springframework.security.core.Authentication auth) {
+        var user = authService.getCurrentUser(auth);
+        ExamEntity exam = examService.getExam(examId);
+        if (!tenantAccessService.canAccessExam(user, exam)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Access denied for this examination."));
+        }
+        return ResponseEntity.ok(examService.getCodingQuestions(examId));
     }
 
     // GET MCQ QUESTIONS FOR EXAM
     @GetMapping("/{examId}/questions")
-    public List<QuestionEntity> getQuestions(@PathVariable Long examId) {
-        return examService.getQuestions(examId);
+    public ResponseEntity<?> getQuestions(@PathVariable Long examId, org.springframework.security.core.Authentication auth) {
+        var user = authService.getCurrentUser(auth);
+        ExamEntity exam = examService.getExam(examId);
+        if (!tenantAccessService.canAccessExam(user, exam)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Access denied for this examination."));
+        }
+        return ResponseEntity.ok(examService.getQuestions(examId));
     }
 
-    // ADD MCQ QUESTION
+    // ADD MCQ QUESTION (Strictly owning COORDINATOR only)
     @PostMapping("/{examId}/questions")
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> addQuestion(
             @PathVariable Long examId,
             @RequestBody QuestionEntity question,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can modify this exam."));
         }
         return ResponseEntity.ok(examService.addQuestion(examId, question));
     }
 
-    // DELETE MCQ QUESTION
+    // DELETE MCQ QUESTION (Strictly owning COORDINATOR only)
     @DeleteMapping("/{examId}/questions/{questionId}")
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> deleteQuestion(
             @PathVariable Long examId,
             @PathVariable Long questionId,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can modify this exam."));
         }
         examService.deleteQuestion(examId, questionId);
         return ResponseEntity.ok(Map.of("message", "Question deleted successfully"));
     }
 
-    // PUBLISH EXAM
-    @PostMapping("/{examId}/questions/Publish")
+    // DELETE EXAM (Strictly owning COORDINATOR only)
+    @DeleteMapping("/{examId}")
+    @PreAuthorize("hasRole('COORDINATOR')")
+    public ResponseEntity<?> deleteExam(@PathVariable Long examId, org.springframework.security.core.Authentication auth) {
+        var user = authService.getCurrentUser(auth);
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can delete this exam."));
+        }
+        examService.deleteExam(examId);
+        return ResponseEntity.ok(Map.of("message", "Exam and all associated questions, sessions, and submissions deleted successfully"));
+    }
+
+    // PUBLISH EXAM (Strictly owning COORDINATOR only)
+    @PostMapping(value = {"/{examId}/questions/Publish", "/{examId}/publish"})
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> publish(@PathVariable Long examId, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can publish this exam."));
         }
         return ResponseEntity.ok(examService.publish(examId));
     }
 
-    // ADD CODING QUESTION
+    // ADD CODING QUESTION (Strictly owning COORDINATOR only)
     @PostMapping("/{examId}/coding-questions")
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> addCodingQuestion(
             @PathVariable Long examId,
             @RequestBody CodingQuestionEntity question,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can modify this exam."));
         }
         return ResponseEntity.ok(examService.addCodingQuestion(examId, question));
     }
 
-    // BATCH SAVE / REPLACE ALL CODING QUESTIONS
+    // BATCH SAVE / REPLACE ALL CODING QUESTIONS (Strictly owning COORDINATOR only)
     @PostMapping("/{examId}/coding-questions/batch")
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> replaceCodingQuestions(
             @PathVariable Long examId,
             @RequestBody List<CodingQuestionEntity> questions,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can modify this exam."));
         }
         return ResponseEntity.ok(examService.replaceCodingQuestions(examId, questions));
     }
 
-    // ADD TEST CASE TO EXISTING CODING QUESTION
+    // ADD TEST CASE TO EXISTING CODING QUESTION (Strictly owning COORDINATOR only)
     @PostMapping("/{examId}/coding-questions/{questionId}/test-cases")
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> addTestCase(
             @PathVariable Long examId,
             @PathVariable Long questionId,
             @RequestBody TestCaseEntity testCase,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can modify this exam."));
         }
         return ResponseEntity.ok(examService.addTestCaseToQuestion(examId, questionId, testCase));
     }
 
-    // DELETE CODING QUESTION
+    // DELETE CODING QUESTION (Strictly owning COORDINATOR only)
     @DeleteMapping("/{examId}/coding-questions/{questionId}")
+    @PreAuthorize("hasRole('COORDINATOR')")
     public ResponseEntity<?> deleteCodingQuestion(
             @PathVariable Long examId,
             @PathVariable Long questionId,
             org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (!isUserAuthorized(user)) {
-            return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        if (!canMutateExam(user, examId)) {
+            return ResponseEntity.status(403).body(Map.of("message", "Only the owning approved coordinator can modify this exam."));
         }
         examService.deleteCodingQuestion(examId, questionId);
         return ResponseEntity.ok(Map.of("message", "Coding question deleted successfully"));

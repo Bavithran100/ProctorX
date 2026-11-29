@@ -1,6 +1,7 @@
 package com.example.ProctorX.Service.Impl;
 
 import com.example.ProctorX.Service.EmailService;
+import jakarta.annotation.PostConstruct;
 import tools.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,7 +13,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.List;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -24,263 +28,276 @@ public class EmailServiceImpl implements EmailService {
     private static final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+    private static final DateTimeFormatter EMAIL_TIME_FORMAT = DateTimeFormatter
+            .ofPattern("dd MMM yyyy, hh:mm a 'IST'")
+            .withZone(ZoneId.of("Asia/Kolkata"));
 
     @Value("${app.frontend.url:http://localhost:5173}")
     private String frontendUrl;
 
-    @Value("${resend.api-key:${RESEND_API_KEY:}}")
-    private String resendApiKey;
+    @Value("${emailjs.url:https://api.emailjs.com/api/v1.0/email/send}")
+    private String emailJsUrl;
 
-    @Value("${resend.from-email:${RESEND_FROM_EMAIL:onboarding@resend.dev}}")
-    private String resendFromEmail;
+    @Value("${emailjs.service-id:}")
+    private String emailJsServiceId;
 
-    @Value("${brevo.api-key:${BREVO_API_KEY:}}")
-    private String brevoApiKey;
+    @Value("${emailjs.template-id:}")
+    private String emailJsTemplateId;
+
+    @Value("${emailjs.public-key:}")
+    private String emailJsPublicKey;
+
+    @Value("${emailjs.private-key:}")
+    private String emailJsPrivateKey;
+
+    @PostConstruct
+    void logEmailProviderStatus() {
+        log.info(
+                "EmailJS provider status -> configured={} (serviceId={}, templateId={}, publicKey={}, privateKey={})",
+                hasEmailJsConfig(),
+                !isBlank(emailJsServiceId) ? "set" : "missing",
+                !isBlank(emailJsTemplateId) ? "set" : "missing",
+                !isBlank(emailJsPublicKey) ? "set" : "missing",
+                !isBlank(emailJsPrivateKey) ? "set" : "missing"
+        );
+    }
 
     @Override
     public void sendPasswordResetEmail(String toEmail, String userName, String resetLink, boolean isGoogleAccount) {
-        String greeting = userName != null && !userName.trim().isEmpty() ? userName : "ProctorX User";
-        String subject;
-        String htmlBody;
-        String plainText;
+        if (isBlank(toEmail)) {
+            return;
+        }
+        String greeting = !isBlank(userName) ? userName.trim() : "AlgoCortex User";
+        String templateSubject;
+        String templateMessage;
+        String actionText;
 
         if (isGoogleAccount) {
-            subject = "[ProctorX] Google Account Notice & Password Setup";
-            plainText = String.format(
-                    "Hello %s,\n\n" +
-                    "We received a password reset request for this email address. Your ProctorX account was originally created using Google Sign-In, so you do not currently have a separate manual password.\n\n" +
-                    "You can continue logging in directly with Google by choosing 'Sign In with Google Account'.\n\n" +
-                    "If you would like to set up a manual password to enable email & password sign-in as well, please open the following link (valid for 30 minutes):\n" +
-                    "%s\n\n" +
-                    "If you did not make this request, you can safely ignore this email.\n\n" +
-                    "— The ProctorX Security Team",
-                    greeting, resetLink
-            );
-
-            htmlBody = String.format(
-                    "<div style='font-family: Arial, sans-serif; background-color: #0F172A; color: #F8FAFC; padding: 32px; border-radius: 12px; max-width: 600px; margin: 0 auto;'>" +
-                    "  <div style='text-align: center; margin-bottom: 24px;'>" +
-                    "    <h1 style='color: #6366F1; font-size: 24px; margin: 0;'>ProctorX Security Gateway</h1>" +
-                    "  </div>" +
-                    "  <div style='background-color: #1E293B; padding: 24px; border-radius: 8px; border: 1px solid #334155;'>" +
-                    "    <h2 style='font-size: 18px; color: #F8FAFC; margin-top: 0;'>Google Sign-In Account Notice</h2>" +
-                    "    <p style='color: #94A3B8; font-size: 14px; line-height: 1.6;'>Hello <strong>%s</strong>,</p>" +
-                    "    <p style='color: #94A3B8; font-size: 14px; line-height: 1.6;'>" +
-                    "      We received a password reset request for your account. Your ProctorX account is registered via <strong>Google Sign-In</strong>." +
-                    "    </p>" +
-                    "    <p style='color: #94A3B8; font-size: 14px; line-height: 1.6;'>" +
-                    "      You can always sign in instantly using your Google account. However, if you wish to create a dedicated password for email login, click below:" +
-                    "    </p>" +
-                    "    <div style='text-align: center; margin: 28px 0;'>" +
-                    "      <a href='%s' style='background: linear-gradient(135deg, #6366F1, #06B6D4); color: #FFFFFF; text-decoration: none; padding: 12px 28px; font-weight: bold; border-radius: 6px; font-size: 15px; display: inline-block;'>Set Manual Password (30 Min)</a>" +
-                    "    </div>" +
-                    "    <p style='color: #64748B; font-size: 12px;'>If you did not request this, you can safely disregard this email. Your Google login remains secure.</p>" +
-                    "  </div>" +
-                    "</div>",
-                    greeting, resetLink
-            );
+            templateSubject = "Google Account Notice & Password Setup";
+            templateMessage =
+                    "We received a password setup/reset request for your AlgoCortex account.\n\n" +
+                    "Your account was created with Google Sign-In, so you can continue signing in directly with Google anytime.\n\n" +
+                    "If you also want to set a manual email & password login, click the button below within 30 minutes.\n\n" +
+                    "If you did not make this request, you can safely ignore this email.";
+            actionText = "Set Manual Password (30 Min)";
         } else {
-            subject = "[ProctorX] Reset Your Account Password";
-            plainText = String.format(
-                    "Hello %s,\n\n" +
-                    "We received a request to reset the password for your ProctorX account.\n\n" +
-                    "Please click the link below to set a new password (valid for 30 minutes):\n" +
-                    "%s\n\n" +
-                    "If you did not request a password reset, please ignore this email or contact support if you suspect unauthorized activity.\n\n" +
-                    "— The ProctorX Security Team",
-                    greeting, resetLink
-            );
-
-            htmlBody = String.format(
-                    "<div style='font-family: Arial, sans-serif; background-color: #0F172A; color: #F8FAFC; padding: 32px; border-radius: 12px; max-width: 600px; margin: 0 auto;'>" +
-                    "  <div style='text-align: center; margin-bottom: 24px;'>" +
-                    "    <h1 style='color: #6366F1; font-size: 24px; margin: 0;'>ProctorX Security Gateway</h1>" +
-                    "  </div>" +
-                    "  <div style='background-color: #1E293B; padding: 24px; border-radius: 8px; border: 1px solid #334155;'>" +
-                    "    <h2 style='font-size: 18px; color: #F8FAFC; margin-top: 0;'>Password Reset Request</h2>" +
-                    "    <p style='color: #94A3B8; font-size: 14px; line-height: 1.6;'>Hello <strong>%s</strong>,</p>" +
-                    "    <p style='color: #94A3B8; font-size: 14px; line-height: 1.6;'>" +
-                    "      We received a request to reset your password. Click the button below to choose a new password:" +
-                    "    </p>" +
-                    "    <div style='text-align: center; margin: 28px 0;'>" +
-                    "      <a href='%s' style='background: linear-gradient(135deg, #6366F1, #06B6D4); color: #FFFFFF; text-decoration: none; padding: 12px 28px; font-weight: bold; border-radius: 6px; font-size: 15px; display: inline-block;'>Reset Password (30 Min)</a>" +
-                    "    </div>" +
-                    "    <p style='color: #64748B; font-size: 12px;'>This link will expire in 30 minutes. If you did not make this request, you can safely ignore this email.</p>" +
-                    "  </div>" +
-                    "</div>",
-                    greeting, resetLink
-            );
+            templateSubject = "Reset Your Account Password";
+            templateMessage =
+                    "We received a request to reset the password for your AlgoCortex account.\n\n" +
+                    "Click the button below to set a new password. This link is valid for 30 minutes.\n\n" +
+                    "If you did not request a password reset, please ignore this email or contact your college administrator.";
+            actionText = "Reset Password (30 Min)";
         }
 
-        log.info("=================================================");
-        log.info("PASSWORD RESET LINK GENERATED FOR: {}", toEmail);
-        log.info("RESET URL: {}", resetLink);
-        log.info("ACCOUNT TYPE: {}", isGoogleAccount ? "GOOGLE_ONLY" : "STANDARD_LOCAL");
-        log.info("=================================================");
+        Map<String, Object> templateParams = buildTemplateParams(
+                toEmail.trim(),
+                greeting,
+                "Account Security",
+                templateSubject,
+                "AlgoCortex Security Gateway",
+                "AlgoCortex Security Team",
+                "SYSTEM SECURITY",
+                templateMessage,
+                actionText,
+                resetLink,
+                ""
+        );
 
-        dispatchEmailAsync(toEmail, subject, plainText, htmlBody);
+        log.info("PASSWORD RESET/SETUP EMAIL QUEUED VIA EMAILJS FOR: {} (mode={})",
+                toEmail, isGoogleAccount ? "SET_MANUAL_PASSWORD" : "RESET_PASSWORD");
+
+        dispatchEmailAsync(toEmail.trim(), templateParams);
     }
 
     @Override
     public void sendExamScoreEmail(String toEmail, String studentName, String examTitle, String examType, int score, int totalMarks, String coordinatorName) {
-        String greeting = studentName != null && !studentName.trim().isEmpty() ? studentName : "Candidate";
+        if (isBlank(toEmail)) {
+            return;
+        }
+        String greeting = !isBlank(studentName) ? studentName.trim() : "Candidate";
         int safeTotal = totalMarks > 0 ? totalMarks : 100;
         int percentage = Math.round(((float) score / safeTotal) * 100);
         boolean isPass = score >= (safeTotal / 2);
-        String coordinator = coordinatorName != null && !coordinatorName.trim().isEmpty() ? coordinatorName : "Examination Committee";
+        String coordinator = !isBlank(coordinatorName) ? coordinatorName.trim() : "Examination Committee";
+        String safeExamTitle = !isBlank(examTitle) ? examTitle.trim() : "Assessment";
+        String safeExamType = !isBlank(examType) ? examType.trim() : "EXAM";
+        String resultsUrl = normalizeFrontendUrl() + "/results";
 
-        String subject = String.format("[ProctorX] Assessment Result: %s (%d/%d Marks)", examTitle, score, safeTotal);
+        String templateSubject = String.format("Assessment Result: %s (%d/%d Marks)", safeExamTitle, score, safeTotal);
+        String outcomeLabel = isPass ? "PASSED" : "NEEDS IMPROVEMENT";
 
-        String plainText = String.format(
-                "Hello %s,\n\n" +
-                "Your assessment submission for '%s' has been successfully evaluated.\n\n" +
-                "EVALUATION SUMMARY:\n" +
-                "- Exam: %s (%s)\n" +
-                "- Coordinator: %s\n" +
-                "- Score: %d / %d Marks\n" +
-                "- Percentage: %d%%\n" +
-                "- Outcome: %s\n\n" +
-                "You can view your complete historical assessment records by visiting:\n" +
-                "%s/results\n\n" +
-                "— The ProctorX Assessment Team",
-                greeting, examTitle, examTitle, examType, coordinator, score, safeTotal, percentage,
-                isPass ? "PASSED" : "NEEDS IMPROVEMENT", frontendUrl
+        String templateMessage = String.format(
+                "Your assessment submission for '%s' has been officially recorded and evaluated.\n\n" +
+                "Exam: %s (%s)\n" +
+                "Supervised By: %s\n" +
+                "Score Awarded: %d / %d Marks\n" +
+                "Percentage: %d%%\n" +
+                "Outcome: %s",
+                safeExamTitle, safeExamTitle, safeExamType, coordinator, score, safeTotal, percentage, outcomeLabel
         );
 
-        String outcomeColor = isPass ? "#10B981" : "#F59E0B";
-        String outcomeBadge = isPass ? "✓ PASSED" : "NEEDS IMPROVEMENT";
-
-        String htmlBody = String.format(
-                "<div style='font-family: Arial, sans-serif; background-color: #0F172A; color: #F8FAFC; padding: 32px; border-radius: 12px; max-width: 600px; margin: 0 auto;'>" +
-                "  <div style='text-align: center; margin-bottom: 24px;'>" +
-                "    <h1 style='color: #6366F1; font-size: 24px; margin: 0;'>ProctorX Assessment Report</h1>" +
-                "  </div>" +
-                "  <div style='background-color: #1E293B; padding: 24px; border-radius: 8px; border: 1px solid #334155;'>" +
-                "    <h2 style='font-size: 18px; color: #F8FAFC; margin-top: 0;'>Evaluation Summary</h2>" +
-                "    <p style='color: #94A3B8; font-size: 14px;'>Hello <strong>%s</strong>, your official exam submission has been recorded and evaluated.</p>" +
-                "    <div style='background: #0F172A; border: 1px solid #334155; border-radius: 8px; padding: 18px; margin: 20px 0;'>" +
-                "      <div style='font-size: 16px; font-weight: bold; color: #F8FAFC; margin-bottom: 6px;'>%s</div>" +
-                "      <div style='color: #06B6D4; font-size: 13px; margin-bottom: 12px;'>Type: %s · Supervised by: %s</div>" +
-                "      <hr style='border: none; border-top: 1px solid #334155; margin: 12px 0;' />" +
-                "      <div style='display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 14px;'>" +
-                "        <span style='color: #94A3B8;'>Score Awarded:</span>" +
-                "        <strong style='color: #F8FAFC;'>%d / %d Marks</strong>" +
-                "      </div>" +
-                "      <div style='display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 14px;'>" +
-                "        <span style='color: #94A3B8;'>Percentage:</span>" +
-                "        <strong style='color: #6366F1;'>%d%%</strong>" +
-                "      </div>" +
-                "      <div style='display: flex; justify-content: space-between; font-size: 14px;'>" +
-                "        <span style='color: #94A3B8;'>Outcome:</span>" +
-                "        <span style='color: %s; font-weight: bold;'>%s</span>" +
-                "      </div>" +
-                "    </div>" +
-                "    <div style='text-align: center; margin: 24px 0 12px;'>" +
-                "      <a href='%s/results' style='background: linear-gradient(135deg, #6366F1, #06B6D4); color: #FFFFFF; text-decoration: none; padding: 10px 24px; font-weight: bold; border-radius: 6px; font-size: 14px; display: inline-block;'>View Results & History →</a>" +
-                "    </div>" +
-                "    <p style='color: #64748B; font-size: 12px; text-align: center;'>Verified by ProctorX AI Proctoring Engine with on-device telemetry.</p>" +
-                "  </div>" +
-                "</div>",
-                greeting, examTitle, examType, coordinator, score, safeTotal, percentage, outcomeColor, outcomeBadge, frontendUrl
+        Map<String, Object> templateParams = buildTemplateParams(
+                toEmail.trim(),
+                greeting,
+                "Assessment Result",
+                templateSubject,
+                "AlgoCortex Examination Suite",
+                coordinator,
+                "COORDINATOR",
+                templateMessage,
+                "View Results & History",
+                resultsUrl,
+                ""
         );
 
-        log.info("=================================================");
-        log.info("EXAM SCORE EVALUATION EMAIL DISPATCHED TO: {}", toEmail);
-        log.info("EXAM: {} | SCORE: {}/{} ({}%) | OUTCOME: {}", examTitle, score, safeTotal, percentage, isPass ? "PASS" : "FAIL");
-        log.info("=================================================");
-
-        dispatchEmailAsync(toEmail, subject, plainText, htmlBody);
+        log.info("EXAM SCORE EMAIL QUEUED VIA EMAILJS FOR: {} ({})", toEmail, safeExamTitle);
+        dispatchEmailAsync(toEmail.trim(), templateParams);
     }
 
-    private void dispatchEmailAsync(String toEmail, String subject, String plainText, String htmlBody) {
+    @Override
+    public void sendSystemNotificationEmail(
+            String toEmail,
+            String toName,
+            String category,
+            String subject,
+            String collegeName,
+            String senderName,
+            String senderRole,
+            String message,
+            String actionText,
+            String actionUrl,
+            String replyTo
+    ) {
+        if (isBlank(toEmail)) {
+            return;
+        }
+
+        String safeToName = !isBlank(toName) ? toName.trim() : "AlgoCortex User";
+        String safeCategory = !isBlank(category) ? category.trim() : "System Notice";
+        String safeSubject = !isBlank(subject) ? subject.trim() : "Platform Update";
+        String safeCollege = !isBlank(collegeName) ? collegeName.trim() : "AlgoCortex Platform";
+        String safeSenderName = !isBlank(senderName) ? senderName.trim() : "AlgoCortex Administration";
+        String safeSenderRole = !isBlank(senderRole) ? senderRole.trim() : "SYSTEM";
+        String safeMessage = !isBlank(message) ? message.trim() : "You have a new notification in AlgoCortex.";
+        String safeActionText = !isBlank(actionText) ? actionText.trim() : "Open AlgoCortex Dashboard";
+        String safeActionUrl = !isBlank(actionUrl) ? actionUrl.trim() : normalizeFrontendUrl() + "/dashboard";
+
+        Map<String, Object> templateParams = buildTemplateParams(
+                toEmail.trim(),
+                safeToName,
+                safeCategory,
+                safeSubject,
+                safeCollege,
+                safeSenderName,
+                safeSenderRole,
+                safeMessage,
+                safeActionText,
+                safeActionUrl,
+                !isBlank(replyTo) ? replyTo.trim() : ""
+        );
+
+        log.info("SYSTEM EMAIL QUEUED VIA EMAILJS FOR: {} [{} - {}]", toEmail, safeCategory, safeSubject);
+        dispatchEmailAsync(toEmail.trim(), templateParams);
+    }
+
+    private Map<String, Object> buildTemplateParams(
+            String toEmail,
+            String toName,
+            String category,
+            String subject,
+            String collegeName,
+            String senderName,
+            String senderRole,
+            String message,
+            String actionText,
+            String actionUrl,
+            String replyTo
+    ) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("to_email", toEmail);
+        params.put("to_name", toName);
+        params.put("category", category);
+        params.put("subject", subject);
+        params.put("college_name", collegeName);
+        params.put("name", senderName);
+        params.put("role", senderRole);
+        params.put("time", EMAIL_TIME_FORMAT.format(Instant.now()));
+        params.put("message", message);
+        params.put("action_text", actionText);
+        params.put("action_url", actionUrl);
+        params.put("reply_to", replyTo != null ? replyTo : "");
+        return params;
+    }
+
+    private void dispatchEmailAsync(String toEmail, Map<String, Object> templateParams) {
         CompletableFuture.runAsync(() -> {
-            // 1. Primary Cloud REST API: Resend HTTPS Port 443
-            if (resendApiKey != null && !resendApiKey.trim().isEmpty()) {
-                if (sendViaResend(toEmail, subject, plainText, htmlBody)) {
-                    return;
-                }
+            if (!hasEmailJsConfig()) {
+                log.warn(
+                        "EmailJS dispatch skipped for {}: EMAILJS_SERVICE_ID ({}), EMAILJS_TEMPLATE_ID ({}), or EMAILJS_PUBLIC_KEY ({}) is missing. Restart backend after updating .env.",
+                        toEmail,
+                        !isBlank(emailJsServiceId) ? "set" : "missing",
+                        !isBlank(emailJsTemplateId) ? "set" : "missing",
+                        !isBlank(emailJsPublicKey) ? "set" : "missing"
+                );
+                return;
             }
-
-            // 2. Secondary Cloud REST API: Brevo HTTPS Port 443
-            if (brevoApiKey != null && !brevoApiKey.trim().isEmpty()) {
-                if (sendViaBrevo(toEmail, subject, plainText, htmlBody)) {
-                    return;
-                }
-            }
-
-            log.warn("Email dispatch failed: No cloud email API keys configured (RESEND_API_KEY).");
+            sendViaEmailJs(toEmail, templateParams);
         });
     }
 
-    private boolean sendViaResend(String toEmail, String subject, String plainText, String htmlBody) {
-        try {
-            String from = resendFromEmail;
-            if (from == null || from.trim().isEmpty() || from.contains("@gmail.com") || from.contains("@yahoo.com") || from.contains("@outlook.com") || from.contains("@hotmail.com")) {
-                from = "ProctorX <onboarding@resend.dev>";
-            }
+    private boolean hasEmailJsConfig() {
+        return !isBlank(emailJsServiceId)
+                && !isBlank(emailJsTemplateId)
+                && !isBlank(emailJsPublicKey);
+    }
 
-            Map<String, Object> payload = Map.of(
-                    "from", from,
-                    "to", List.of(toEmail),
-                    "subject", subject,
-                    "html", htmlBody,
-                    "text", plainText
-            );
+    private boolean sendViaEmailJs(String toEmail, Map<String, Object> templateParams) {
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("service_id", emailJsServiceId.trim());
+            payload.put("template_id", emailJsTemplateId.trim());
+            payload.put("user_id", emailJsPublicKey.trim());
+            if (!isBlank(emailJsPrivateKey)) {
+                payload.put("accessToken", emailJsPrivateKey.trim());
+            }
+            payload.put("template_params", templateParams);
 
             String json = objectMapper.writeValueAsString(payload);
 
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create("https://api.resend.com/emails"))
-                    .header("Authorization", "Bearer " + resendApiKey.trim())
+                    .uri(URI.create(emailJsUrl.trim()))
                     .header("Content-Type", "application/json")
+                    .header("User-Agent", "AlgoCortex-Backend/1.0")
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
-                log.info("Email successfully dispatched via Resend API (HTTPS Port 443) to: {}", toEmail);
+                log.info("Email successfully dispatched via EmailJS REST API to: {}", toEmail);
                 return true;
             } else {
-                log.warn("Resend API response (code {}): {}", response.statusCode(), response.body());
+                log.warn(
+                        "EmailJS API response (code {}): {}. Verify EmailJS keys and enable 'Allow EmailJS API for non-browser applications' in EmailJS Account -> Security.",
+                        response.statusCode(),
+                        response.body()
+                );
                 return false;
             }
         } catch (Exception e) {
-            log.warn("Resend API dispatch error: {}", e.getMessage());
+            log.warn("EmailJS API dispatch error for {}: {}", toEmail, e.getMessage());
             return false;
         }
     }
 
-    private boolean sendViaBrevo(String toEmail, String subject, String plainText, String htmlBody) {
-        try {
-            String senderEmail = "noreply@proctorx.com";
-            Map<String, Object> payload = Map.of(
-                    "sender", Map.of("name", "ProctorX Platform", "email", senderEmail),
-                    "to", List.of(Map.of("email", toEmail)),
-                    "subject", subject,
-                    "htmlContent", htmlBody,
-                    "textContent", plainText
-            );
-
-            String json = objectMapper.writeValueAsString(payload);
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create("https://api.brevo.com/v3/smtp/email"))
-                    .header("api-key", brevoApiKey.trim())
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(json))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() >= 200 && response.statusCode() < 300) {
-                log.info("Email successfully dispatched via Brevo API to: {}", toEmail);
-                return true;
-            } else {
-                log.warn("Brevo API response (code {}): {}", response.statusCode(), response.body());
-                return false;
-            }
-        } catch (Exception e) {
-            log.warn("Brevo API dispatch error: {}", e.getMessage());
-            return false;
+    private String normalizeFrontendUrl() {
+        if (isBlank(frontendUrl)) {
+            return "http://localhost:5173";
         }
+        String trimmed = frontendUrl.trim();
+        return trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
     }
 }

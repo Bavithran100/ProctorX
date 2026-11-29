@@ -135,14 +135,6 @@ export default function DashboardCards({ role, approved }) {
       locked: !isApproved
     },
     {
-      title: "Compiler Engines & Settings",
-      desc: "Configure primary coding compiler (Local Sandbox / Judge0 / JDoodle), run live latency diagnostics, and verify failover.",
-      label: isApproved ? "Manage Compilers" : "🔒 Locked (Approval Required)",
-      path: "/admin/compiler-settings",
-      icon: "⚡",
-      locked: !isApproved
-    },
-    {
       title: "Faculty Profile & Verification",
       desc: "Manage academic designation, university department details, and public verification status.",
       label: "Edit Profile",
@@ -237,13 +229,6 @@ export default function DashboardCards({ role, approved }) {
       label: "Manage Billing",
       path: "/admin/billing",
       icon: "💳"
-    },
-    {
-      title: "Create New Examination",
-      desc: "Configure timing, marks auto-split, instructions, and choose manual or AI question authoring.",
-      label: "Create Exam",
-      path: "/admin/create-exam",
-      icon: "✍️"
     },
     {
       title: "Live Control Room",
@@ -471,7 +456,7 @@ export default function DashboardCards({ role, approved }) {
         <section className="section">
           <div className="section-header">
             <h3>Super Administrator Master Operations</h3>
-            <p className="section-subtitle">Manage user approvals, author exams, supervise AI pipelines, and monitor global operations.</p>
+            <p className="section-subtitle">Manage tenant approvals, compiler engines, AI pipelines, and global live operations.</p>
           </div>
 
           <div className="section-grid">

@@ -2,14 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
 import Editor from "@monaco-editor/react";
 import Client from "../../shared/api/Client";
-import CountDownTimer from "./CountDownTimer";
 import { executeWasmOrFallback, warmupWasmRuntimes } from "./wasm/wasmRunner";
-import { isWasmCached, precacheLanguage, getDetailedCacheStats, clearWasmCache } from "./wasm/wasmCacheService";
+import { isWasmCached, precacheLanguage, getDetailedCacheStats } from "./wasm/wasmCacheService";
 import ResizableTestcaseSplitter from "./components/ResizableTestcaseSplitter";
 import { clearExamSecurityStorage } from "../proctoring/ProctoringOverlay";
 import ActiveExamGuard, { releaseGlobalActiveExamLock } from "./ActiveExamGuard";
+import useLiveExamProctoring from "./useLiveExamProctoring";
+import LiveExamOverlays from "./LiveExamOverlays";
 import Logo from "../../shared/components/Logo";
-import AdaptiveOfflineScreen from "../adaptive/components/AdaptiveOfflineScreen";
 import "../adaptive/adaptive.css";
 import "../../App.css";
 
@@ -129,6 +129,14 @@ if __name__ == '__main__':
 `
 };
 
+const PROVIDER_LABELS = {
+  "local-sandbox": "Local Server Sandbox",
+  "wasm-local": "Browser WASM Engine",
+  "transpiler-local": "Browser JS Transpiler",
+  onecompiler: "OneCompiler Cloud",
+  jdoodle: "JDoodle Cloud"
+};
+
 export default function CodingExam() {
   const autoSubmittedRef = useRef(false);
   const scoreRef = useRef(0);
@@ -138,19 +146,25 @@ export default function CodingExam() {
 
   const navigate = useNavigate();
 
-  const [language, setLanguage] = useState("java"); // "java", "cpp", "c", "python"
+  const [language, setLanguage] = useState("java");
   const [questions, setQuestions] = useState([]);
   const [exam, setExam] = useState(null);
   const [current, setCurrent] = useState(0);
+  const [codePerQuestion, setCodePerQuestion] = useState({});
+  const [langPerQuestion, setLangPerQuestion] = useState({});
+  const [resultsPerQuestion, setResultsPerQuestion] = useState({});
+  const [savedPerQuestion, setSavedPerQuestion] = useState({});
   const codeRef = useRef(BOILERPLATES.java);
-  const [results, setResults] = useState([]);
   const [score, setScore] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [executing, setExecuting] = useState(false);
-  const [remainingSeconds, setRemainingSeconds] = useState(null);
   const [virtualResult, setVirtualResult] = useState(null);
   const [submissionResult, setSubmissionResult] = useState(null);
   const [resultsPanelHeight, setResultsPanelHeight] = useState(240);
+
+  // Admin Primary Compiler Priority Chain
+  const [primaryProvider, setPrimaryProvider] = useState("local-sandbox");
+  const [priorityChain, setPriorityChain] = useState(["local-sandbox", "wasm-local", "transpiler-local", "onecompiler", "jdoodle"]);
 
   // WASM Multi-Language In-Browser Cache States
   const [wasmReady, setWasmReady] = useState(false);
@@ -158,15 +172,52 @@ export default function CodingExam() {
   const [wasmStats, setWasmStats] = useState(null);
   const [wasmMessage, setWasmMessage] = useState("Checking in-browser WASM compilers...");
 
-  // High-Resilience Proctoring & Live State Management
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  const [coordinatorMessage, setCoordinatorMessage] = useState(null);
-  const [coordinatorHold, setCoordinatorHold] = useState(false);
-  const [terminatedReason, setTerminatedReason] = useState(null);
+  // Live Timing States
   const [timeSpentPerQuestion, setTimeSpentPerQuestion] = useState({});
   const [totalSessionSeconds, setTotalSessionSeconds] = useState(0);
 
   const q = questions[current] || null;
+  const currentCode = q ? (codePerQuestion[q.id] ?? BOILERPLATES[language]) : "";
+  const results = q ? (resultsPerQuestion[q.id] || []) : [];
+
+  const saveCurrentDraftLocally = useCallback(() => {
+    if (!q) return;
+    try {
+      localStorage.setItem(getDraftCodeKey(examId, q.id), codeRef.current || "");
+      localStorage.setItem(getDraftLangKey(examId, q.id), language);
+    } catch (err) {
+      console.warn("Draft save notice:", err);
+    }
+  }, [examId, language, q]);
+
+  const clearAllLocalDrafts = useCallback(() => {
+    clearCodingExamCache(examId, questions);
+  }, [examId, questions]);
+
+  const {
+    tabToken,
+    getTabHeaders,
+    strikeCount,
+    setStrikeCount,
+    disconnectCount,
+    maxDisconnects,
+    remainingSeconds,
+    setRemainingSeconds,
+    coordinatorHold,
+    holdMessage,
+    coordinatorMessage,
+    setCoordinatorMessage,
+    terminatedInfo,
+    sessionReplaced,
+    syncFromStartResponse,
+    finalizeAsTerminated
+  } = useLiveExamProctoring({
+    exam,
+    examId,
+    isVirtual,
+    onBeforeOfflineExit: saveCurrentDraftLocally,
+    onClearExamCache: clearAllLocalDrafts
+  });
 
   function formatTimer(sec) {
     const s = Math.max(0, Math.floor(sec || 0));
@@ -184,34 +235,9 @@ export default function CodingExam() {
     return str;
   }
 
-  // Network Offline / Online Monitor & Safe Local-Cache
+  // Per-Question Live Timer & Session Clock (Ticks ONLY when active, unheld, and not concluded)
   useEffect(() => {
-    function handleOfflineDrop() {
-      if (q) {
-        try {
-          localStorage.setItem(getDraftCodeKey(examId, q.id), codeRef.current || "");
-          localStorage.setItem(getDraftLangKey(examId, q.id), language);
-        } catch {}
-      }
-      setIsOffline(true);
-    }
-
-    function handleOnlineRestore() {
-      setIsOffline(false);
-    }
-
-    window.addEventListener("offline", handleOfflineDrop);
-    window.addEventListener("online", handleOnlineRestore);
-
-    return () => {
-      window.removeEventListener("offline", handleOfflineDrop);
-      window.removeEventListener("online", handleOnlineRestore);
-    };
-  }, [q, examId, language]);
-
-  // Per-Question Live Timer & Session Clock (Ticks ONLY when active, unheld, and online)
-  useEffect(() => {
-    if (!q || isOffline || coordinatorHold || terminatedReason || virtualResult || submissionResult) return;
+    if (!q || coordinatorHold || terminatedInfo || virtualResult || submissionResult || sessionReplaced) return;
     const interval = setInterval(() => {
       setTimeSpentPerQuestion((prev) => ({
         ...prev,
@@ -220,7 +246,25 @@ export default function CodingExam() {
       setTotalSessionSeconds((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(interval);
-  }, [q, isOffline, coordinatorHold, terminatedReason, virtualResult, submissionResult]);
+  }, [q, coordinatorHold, terminatedInfo, virtualResult, submissionResult, sessionReplaced]);
+
+  // Fetch Admin-Configured Primary Compiler & Priority Chain
+  useEffect(() => {
+    async function loadCompilerConfig() {
+      try {
+        const res = await Client.get("/code-execution/priority-chain");
+        if (res.data?.primaryProvider) {
+          setPrimaryProvider(res.data.primaryProvider);
+        }
+        if (Array.isArray(res.data?.priorityChain) && res.data.priorityChain.length > 0) {
+          setPriorityChain(res.data.priorityChain);
+        }
+      } catch (err) {
+        console.warn("Compiler priority fetch fallback to default:", err?.message);
+      }
+    }
+    loadCompilerConfig();
+  }, []);
 
   // WASM Runtime Init & Warming
   useEffect(() => {
@@ -265,95 +309,89 @@ export default function CodingExam() {
     warmupWasmRuntimes().catch(() => {});
   }
 
-  const submitExam = useCallback(async () => {
-    if (submitting) return;
+  const submitExam = useCallback(
+    async (terminationReason = null) => {
+      if (submitting || terminatedInfo) return;
 
-    try {
-      setSubmitting(true);
-
-      // Cleanly exit fullscreen if active to prevent black screen freeze
-      if (document.fullscreenElement) {
-        try {
-          await document.exitFullscreen();
-        } catch (_) {}
-      }
-
-      if (isVirtual) {
-        const res = await Client.post(`/student/exams/${examId}/virtual-submit`, {
-          score: scoreRef.current
-        });
-        clearCodingExamCache(examId, questions);
-        releaseGlobalActiveExamLock();
-        setVirtualResult(res.data);
-      } else {
-        const res = await Client.post(`/student/exams/${examId}/coding-submit`, {
-          score: scoreRef.current
-        });
-        clearCodingExamCache(examId, questions);
-        releaseGlobalActiveExamLock();
-        const finalScore = res.data?.score != null ? res.data.score : scoreRef.current;
-        const totalPossible = exam?.totalMarks || 100;
-        const pct = Math.round((finalScore / Math.max(1, totalPossible)) * 100);
-        setSubmissionResult({
-          score: finalScore,
-          totalMarks: totalPossible,
-          percentage: pct,
-          isPass: pct >= 40,
-          message: "Assessment evaluation complete! Your solution was processed by the native sandbox execution engine, and an official score evaluation has been archived."
-        });
-      }
-    } catch (error) {
-      console.error(error);
-      alert("Unable to submit coding exam. Please verify your connection.");
-    } finally {
-      setSubmitting(false);
-    }
-  }, [examId, submitting, isVirtual, questions, exam]);
-
-  const handleSelectQuestion = useCallback((targetIdx) => {
-    if (targetIdx === current || !questions[targetIdx]) return;
-
-    // 1. Save current question state
-    const currentQ = questions[current];
-    if (currentQ) {
       try {
-        localStorage.setItem(getDraftCodeKey(examId, currentQ.id), codeRef.current || "");
-        localStorage.setItem(getDraftLangKey(examId, currentQ.id), language);
-        if (results && results.length > 0) {
-          localStorage.setItem(getDraftResultsKey(examId, currentQ.id), JSON.stringify(results));
+        setSubmitting(true);
+
+        if (document.fullscreenElement) {
+          try {
+            await document.exitFullscreen();
+          } catch (err) {
+            console.warn("Fullscreen exit notice:", err);
+          }
         }
-      } catch {}
-    }
 
-    // 2. Load target question state
-    const targetQ = questions[targetIdx];
-    const targetLang = localStorage.getItem(getDraftLangKey(examId, targetQ.id)) || "java";
-    const targetCode = localStorage.getItem(getDraftCodeKey(examId, targetQ.id));
-    const targetResults = localStorage.getItem(getDraftResultsKey(examId, targetQ.id));
+        if (isVirtual) {
+          const res = await Client.post(`/student/exams/${examId}/virtual-submit`, {
+            score: scoreRef.current
+          });
+          clearCodingExamCache(examId, questions);
+          releaseGlobalActiveExamLock();
+          setVirtualResult(res.data);
+        } else {
+          const res = await Client.post(
+            `/student/exams/${examId}/coding-submit`,
+            { score: scoreRef.current },
+            { headers: getTabHeaders() }
+          );
 
-    setLanguage(targetLang);
-    codeRef.current = targetCode != null ? targetCode : (BOILERPLATES[targetLang] || BOILERPLATES.java);
+          if (res.data?.terminated || terminationReason) {
+            await finalizeAsTerminated({
+              reason: terminationReason || res.data?.message || "Exam Terminated & Auto-Submitted.",
+              score: res.data?.score ?? scoreRef.current,
+              totalMarks: exam?.totalMarks ?? 100
+            });
+            return;
+          }
 
-    if (targetResults) {
-      try {
-        setResults(JSON.parse(targetResults));
-      } catch {
-        setResults([]);
+          clearCodingExamCache(examId, questions);
+          releaseGlobalActiveExamLock();
+          const finalScore = res.data?.score != null ? res.data.score : scoreRef.current;
+          const totalPossible = exam?.totalMarks || 100;
+          const pct = Math.round((finalScore / Math.max(1, totalPossible)) * 100);
+
+          setSubmissionResult({
+            score: finalScore,
+            totalMarks: totalPossible,
+            percentage: pct,
+            isPass: pct >= 40,
+            isTerminated: false,
+            message:
+              "Assessment evaluation complete! Your solution was processed using the configured compiler engine, and an official score evaluation has been archived."
+          });
+        }
+      } catch (error) {
+        console.error(error);
+        if (terminationReason) {
+          await finalizeAsTerminated({
+            reason: terminationReason,
+            score: scoreRef.current,
+            totalMarks: exam?.totalMarks ?? 100
+          });
+        } else {
+          alert("Unable to submit coding exam. Please verify your connection.");
+        }
+      } finally {
+        setSubmitting(false);
       }
-    } else {
-      setResults([]);
-    }
+    },
+    [exam, examId, finalizeAsTerminated, getTabHeaders, isVirtual, questions, submitting, terminatedInfo]
+  );
 
-    setCurrent(targetIdx);
-  }, [current, examId, language, questions, results]);
-
-  // Sync score state with backend telemetry
+  // Sync score state cleanly with backend telemetry
   useEffect(() => {
     scoreRef.current = score;
-    if (exam && !isVirtual) {
-      Client.post(`/student/exams/${examId}/coding-progress`, { score }).catch(() => {});
+    if (exam && !isVirtual && !terminatedInfo && !sessionReplaced) {
+      Client.post(
+        `/student/exams/${examId}/coding-progress`,
+        { score },
+        { headers: getTabHeaders() }
+      ).catch(() => {});
     }
-  }, [exam, examId, score, isVirtual]);
+  }, [exam, examId, getTabHeaders, isVirtual, score, sessionReplaced, terminatedInfo]);
 
   // Load Exam and Questions
   useEffect(() => {
@@ -373,38 +411,64 @@ export default function CodingExam() {
           const questionsResponse = await Client.get(`/student/exams/${examId}/coding-questions`);
           qList = questionsResponse.data || [];
           setExam(startResponse.data.exam);
-          setRemainingSeconds(startResponse.data.remainingSeconds);
+          syncFromStartResponse(startResponse.data);
           setQuestions(qList);
         }
 
-        // Restore first question draft if cached
+        // Restore drafts for all questions
         if (qList.length > 0) {
+          const restoredCodes = {};
+          const restoredLangs = {};
+          const restoredResults = {};
+          let restoredScore = 0;
+
+          qList.forEach((item) => {
+            const cLang = localStorage.getItem(getDraftLangKey(examId, item.id)) || "java";
+            const cCode = localStorage.getItem(getDraftCodeKey(examId, item.id));
+            const cResRaw = localStorage.getItem(getDraftResultsKey(examId, item.id));
+            restoredLangs[item.id] = cLang;
+            restoredCodes[item.id] = cCode != null ? cCode : BOILERPLATES[cLang] || BOILERPLATES.java;
+            if (cResRaw) {
+              try {
+                const parsed = JSON.parse(cResRaw);
+                if (Array.isArray(parsed)) {
+                  restoredResults[item.id] = parsed;
+                  if (parsed.length > 0 && parsed.every((r) => r.passed)) {
+                    restoredScore += item.marks || 0;
+                  }
+                }
+              } catch (err) {
+                console.warn("Draft results parse notice:", err);
+              }
+            }
+          });
+
+          setLangPerQuestion(restoredLangs);
+          setCodePerQuestion(restoredCodes);
+          setResultsPerQuestion(restoredResults);
+
           const firstQ = qList[0];
-          const cachedLang = localStorage.getItem(getDraftLangKey(examId, firstQ.id));
-          const cachedCode = localStorage.getItem(getDraftCodeKey(examId, firstQ.id));
-          const cachedResults = localStorage.getItem(getDraftResultsKey(examId, firstQ.id));
-          if (cachedLang) setLanguage(cachedLang);
-          if (cachedCode != null) {
-            codeRef.current = cachedCode;
-          } else {
-            codeRef.current = BOILERPLATES[cachedLang || "java"] || BOILERPLATES.java;
-          }
-          if (cachedResults) {
-            try { setResults(JSON.parse(cachedResults)); } catch {}
-          }
+          const firstLang = restoredLangs[firstQ.id] || "java";
+          setLanguage(firstLang);
+          codeRef.current = restoredCodes[firstQ.id] || BOILERPLATES[firstLang] || BOILERPLATES.java;
+          setScore(restoredScore);
+          scoreRef.current = restoredScore;
         }
       } catch (error) {
         console.error(error);
-        if (error.response?.data === "SESSION_WAITING") {
-          setCoordinatorHold(true);
-        } else if (error.response?.data === "EXAM_TERMINATED_BY_COORDINATOR") {
-          setTerminatedReason("Your exam was terminated by the coordinator.");
-        } else if (
-          error.response?.data === "EXAM_INACTIVE_SUBMITTED" ||
-          error.response?.data === "EXAM_TIME_OVER_SUBMITTED"
-        ) {
-          alert("Your exam has already been submitted using your saved progress.");
+        const msg = typeof error.response?.data === "string" ? error.response.data : error.response?.data?.code;
+        if (msg === "SESSION_WAITING") {
+          alert("You are currently placed on hold by the coordinator. Please wait for your coordinator to resume your exam.");
           navigate("/dashboard");
+        } else if (msg === "EXAM_TERMINATED_BY_COORDINATOR") {
+          alert("Your exam was terminated and auto-submitted by the coordinator.");
+          navigate("/results");
+        } else if (msg === "RECONNECT_LIMIT_REACHED") {
+          alert("Maximum 3 reconnect attempts exceeded. Your saved progress has been auto-submitted.");
+          navigate("/results");
+        } else if (msg === "EXAM_INACTIVE_SUBMITTED" || msg === "EXAM_TIME_OVER_SUBMITTED") {
+          alert("Your exam has already been submitted using your saved progress.");
+          navigate("/results");
         } else {
           alert("Unable to start coding exam. Please verify your connection.");
           navigate("/dashboard");
@@ -413,116 +477,78 @@ export default function CodingExam() {
     }
 
     startCodingExam();
-  }, [examId, navigate, isVirtual]);
+  }, [examId, isVirtual, navigate, setRemainingSeconds, syncFromStartResponse]);
 
-  // Anti-Cheat Right-Click / Copy / Paste Restrictions
-  useEffect(() => {
-    if (!exam || isVirtual) return;
+  const handleSelectQuestion = useCallback(
+    (targetIdx) => {
+      if (targetIdx === current || !questions[targetIdx]) return;
 
-    function logEvent(event) {
-      Client.post(`/student/exams/${exam.id}/malpractice`, null, {
-        params: { event }
-      }).catch(() => {});
-    }
+      const currentQ = questions[current];
+      if (currentQ) {
+        try {
+          localStorage.setItem(getDraftCodeKey(examId, currentQ.id), codeRef.current || "");
+          localStorage.setItem(getDraftLangKey(examId, currentQ.id), language);
+        } catch (err) {
+          console.warn("Draft switch save notice:", err);
+        }
+      }
 
-    const onCopy = (e) => {
-      e.preventDefault();
-      logEvent("COPY");
-    };
-    const onPaste = (e) => {
-      e.preventDefault();
-      logEvent("PASTE");
-    };
-    const onContextMenu = (event) => {
-      event.preventDefault();
-      logEvent("RIGHT_CLICK");
-    };
+      const targetQ = questions[targetIdx];
+      const targetLang = langPerQuestion[targetQ.id] || localStorage.getItem(getDraftLangKey(examId, targetQ.id)) || "java";
+      const targetCode =
+        codePerQuestion[targetQ.id] ??
+        localStorage.getItem(getDraftCodeKey(examId, targetQ.id)) ??
+        BOILERPLATES[targetLang] ??
+        BOILERPLATES.java;
 
-    document.addEventListener("copy", onCopy);
-    document.addEventListener("paste", onPaste);
-    document.addEventListener("contextmenu", onContextMenu);
+      setLanguage(targetLang);
+      codeRef.current = targetCode;
+      setCurrent(targetIdx);
+    },
+    [codePerQuestion, current, examId, langPerQuestion, language, questions]
+  );
 
-    return () => {
-      document.removeEventListener("copy", onCopy);
-      document.removeEventListener("paste", onPaste);
-      document.removeEventListener("contextmenu", onContextMenu);
-    };
-  }, [exam, isVirtual]);
-
-  // Heartbeat Poller with In-App Alerts & Hold State Management (Zero browser alerts!)
-  useEffect(() => {
-    if (!exam || isVirtual || terminatedReason) return;
-
-    const sendHeartbeat = () => {
-      if (isOffline) return;
-
-      Client.post(`/student/exams/${exam.id}/heartbeat`)
-        .then((response) => {
-          if (coordinatorHold) {
-            setCoordinatorHold(false);
-          }
-          if (response.data && typeof response.data.remainingSeconds === "number") {
-            setRemainingSeconds(response.data.remainingSeconds);
-          }
-          // In-App Toast: Does NOT drop fullscreen or trigger violations
-          if (response.headers["x-exam-warning"]) {
-            setCoordinatorMessage(response.data?.message || response.data || "Warning issued by exam coordinator.");
-          }
-        })
-        .catch((error) => {
-          if (!error.response) {
-            // Transient offline drop or network blip: DO NOT clear cache!
-            setIsOffline(true);
-            return;
-          }
-
-          if (error.response?.data === "SESSION_WAITING") {
-            // Coordinator placed student on hold: lock in-place without kicking to dashboard!
-            setCoordinatorHold(true);
-          } else if (
-            error.response?.data === "EXAM_TERMINATED_BY_COORDINATOR" ||
-            error.response?.data === "SESSION_TERMINATED"
-          ) {
-            clearCodingExamCache(exam.id, questions);
-            releaseGlobalActiveExamLock();
-            setTerminatedReason("Exam terminated by coordinator: Malpractice action flagged.");
-          } else if (
-            error.response?.data === "EXAM_TIME_OVER_SUBMITTED" &&
-            !autoSubmittedRef.current
-          ) {
-            autoSubmittedRef.current = true;
-            clearCodingExamCache(exam.id, questions);
-            releaseGlobalActiveExamLock();
-            submitExam();
-          } else if (error.response?.data === "EXAM_INACTIVE_SUBMITTED") {
-            clearCodingExamCache(exam.id, questions);
-            releaseGlobalActiveExamLock();
-            setTerminatedReason("Your session was inactive over the 10-minute limit. Your saved progress has been submitted.");
-          } else if (error.response?.status === 403) {
-            clearCodingExamCache(exam.id, questions);
-            releaseGlobalActiveExamLock();
-            setTerminatedReason("Your exam session was stopped by the institution administrator.");
-          }
-        });
-    };
-
-    sendHeartbeat();
-    const interval = setInterval(sendHeartbeat, 5000);
-    return () => clearInterval(interval);
-  }, [exam, submitExam, isVirtual, questions, isOffline, coordinatorHold, terminatedReason]);
-
-  // Handle language switch
   function handleLanguageChange(newLang) {
     setLanguage(newLang);
     const newCode = BOILERPLATES[newLang] || BOILERPLATES.java;
     codeRef.current = newCode;
-    setResults([]);
     if (q) {
+      setLangPerQuestion((prev) => ({ ...prev, [q.id]: newLang }));
+      setCodePerQuestion((prev) => ({ ...prev, [q.id]: newCode }));
+      setResultsPerQuestion((prev) => ({ ...prev, [q.id]: [] }));
       try {
         localStorage.setItem(getDraftLangKey(examId, q.id), newLang);
         localStorage.setItem(getDraftCodeKey(examId, q.id), newCode);
         localStorage.removeItem(getDraftResultsKey(examId, q.id));
-      } catch {}
+      } catch (err) {
+        console.warn("Language draft save notice:", err);
+      }
+    }
+  }
+
+  function handleCodeChange(val) {
+    const next = val || "";
+    codeRef.current = next;
+    if (q) {
+      setCodePerQuestion((prev) => ({ ...prev, [q.id]: next }));
+      try {
+        localStorage.setItem(getDraftCodeKey(examId, q.id), next);
+      } catch (err) {
+        console.warn("Code draft save notice:", err);
+      }
+    }
+  }
+
+  function handleSaveAnswer() {
+    if (!q || coordinatorHold) return;
+    saveCurrentDraftLocally();
+    setSavedPerQuestion((prev) => ({ ...prev, [q.id]: true }));
+    if (!isVirtual) {
+      Client.post(
+        `/student/exams/${examId}/coding-progress`,
+        { score: scoreRef.current },
+        { headers: getTabHeaders() }
+      ).catch(() => {});
     }
   }
 
@@ -547,48 +573,69 @@ export default function CodingExam() {
       .trim();
   }
 
-  async function runCode(input) {
+  async function runCodeWithAdminPrimaryCompiler(input) {
     const cleanedCode = (codeRef.current || "").trim();
     const normalizedStdin = normalizeInputString(input);
-    return await executeWasmOrFallback(cleanedCode, normalizedStdin, language);
+    const orderedChain = [primaryProvider, ...priorityChain.filter((p) => p !== primaryProvider)];
+
+    let lastRes = null;
+    for (const provider of orderedChain) {
+      const execData = await executeWasmOrFallback(cleanedCode, normalizedStdin, language, provider);
+      lastRes = execData;
+      const isInfraFailure =
+        execData?.executionType === "SERVER-FAILED" ||
+        execData?.executionType === "SERVER-FALLBACK-FAILED" ||
+        String(execData?.statusCode) === "500";
+      if (!isInfraFailure) {
+        return execData;
+      }
+    }
+    return lastRes;
   }
 
   async function runTests() {
-    if (!q || !q.testCases || q.testCases.length === 0) {
-      alert("No test cases defined for this problem.");
+    if (!q || !q.testCases || q.testCases.length === 0 || executing || coordinatorHold) {
       return;
     }
 
     try {
       setExecuting(true);
-      let passed = 0;
-      let res = [];
+      const res = [];
 
       for (let i = 0; i < q.testCases.length; i++) {
         if (i > 0) {
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          await new Promise((resolve) => setTimeout(resolve, 120));
         }
 
         const t = q.testCases[i];
         const rawInputVal = t.input != null ? t.input : "";
         const inputVal = normalizeInputString(rawInputVal);
         const expectedVal = normalizeOutputForComparison(t.expectedOutput || t.output || "");
+        const startedAt = Date.now();
 
         try {
-          const execData = await runCode(inputVal);
+          const execData = await runCodeWithAdminPrimaryCompiler(inputVal);
+          const duration = execData?.cpuTime
+            ? parseInt(String(execData.cpuTime).replace(/[^\d]/g, ""), 10) || Date.now() - startedAt
+            : Date.now() - startedAt;
           const rawStdout = execData?.stdout || execData?.output || "";
           const rawError = execData?.error || "";
           const statusCode = String(execData?.statusCode || "200");
           const actualVal = normalizeOutputForComparison(rawStdout);
 
+          const isTle =
+            String(execData?.error || "").toLowerCase().includes("time limit") ||
+            String(execData?.output || "").toLowerCase().includes("time limit") ||
+            duration >= 3000;
+
           const hasFatalError =
             rawError &&
             (rawError.toLowerCase().includes("error") ||
-             rawError.toLowerCase().includes("exception") ||
-             rawError.toLowerCase().includes("fatal"));
+              rawError.toLowerCase().includes("exception") ||
+              rawError.toLowerCase().includes("fatal"));
 
-          // Detect compilation or runtime errors
           const isCrash =
+            isTle ||
             statusCode !== "200" ||
             rawStdout.includes("Exception in thread") ||
             rawStdout.includes("NoSuchElementException") ||
@@ -599,10 +646,11 @@ export default function CodingExam() {
             (hasFatalError && expectedVal !== "" && !actualVal);
 
           const ok = !isCrash && actualVal === expectedVal;
-          if (ok) passed++;
 
           let statusType = "PASS";
-          if (isCrash) {
+          if (isTle) {
+            statusType = "TIME_LIMIT_EXCEEDED";
+          } else if (isCrash) {
             statusType = "RUNTIME_ERROR";
           } else if (!ok) {
             statusType = "WRONG_ANSWER";
@@ -611,12 +659,14 @@ export default function CodingExam() {
           res.push({
             caseNum: i + 1,
             isSample: t.sample !== false,
+            category: t.category || "",
             input: inputVal,
             expected: expectedVal !== "" ? expectedVal : "(empty)",
-            actual: isCrash ? (rawStdout || rawError || "Runtime Error (Crash)") : (actualVal !== "" ? actualVal : "(empty)"),
+            actual: isCrash ? rawStdout || rawError || "Runtime Error (Crash)" : actualVal !== "" ? actualVal : "(empty)",
             status: statusType,
             passed: ok,
-            provider: execData?.providerUsed || ""
+            duration,
+            provider: execData?.providerUsed || execData?.executionType || primaryProvider
           });
         } catch (err) {
           const errMsg = err?.response?.data?.message || err?.userMessage || err?.message || "Execution / Compilation Error";
@@ -624,25 +674,36 @@ export default function CodingExam() {
           res.push({
             caseNum: i + 1,
             isSample: t.sample !== false,
+            category: t.category || "",
             input: inputVal,
             expected: expectedVal !== "" ? expectedVal : "(empty)",
             actual: isRateLimit ? "⚠️ Daily API Limit Reached (429)" : errMsg,
             status: "ERROR",
-            passed: false
+            passed: false,
+            duration: Date.now() - startedAt,
+            provider: primaryProvider
           });
         }
       }
 
-      setResults(res);
-      if (q) {
-        try {
-          localStorage.setItem(getDraftResultsKey(examId, q.id), JSON.stringify(res));
-        } catch {}
+      const nextResultsMap = { ...resultsPerQuestion, [q.id]: res };
+      setResultsPerQuestion(nextResultsMap);
+
+      try {
+        localStorage.setItem(getDraftResultsKey(examId, q.id), JSON.stringify(res));
+      } catch (err) {
+        console.warn("Results draft save notice:", err);
       }
 
-      if (passed === q.testCases.length) {
-        setScore((prev) => prev + (q.marks || 0));
-      }
+      // Recompute total score across all questions cleanly (never double-count on repeat runs)
+      const recalculatedScore = questions.reduce((sum, item) => {
+        const itemRes = nextResultsMap[item.id];
+        if (Array.isArray(itemRes) && itemRes.length > 0 && itemRes.every((r) => r.passed)) {
+          return sum + (item.marks || 0);
+        }
+        return sum;
+      }, 0);
+      setScore(recalculatedScore);
     } catch (err) {
       console.error("Test execution failed", err);
     } finally {
@@ -650,212 +711,66 @@ export default function CodingExam() {
     }
   }
 
-  function nextQuestion() {
-    handleSelectQuestion(current + 1);
-  }
-
   if (!q || !exam) {
     return (
-      <div className="page">
-        <div className="card loading-card" style={{ maxWidth: 480, width: "100%", textAlign: "center" }}>
-          <div className="hero-badge">IDE Environment Setup</div>
-          <h2>{isVirtual ? "Loading Virtual Contest IDE..." : "Loading Coding Assessment..."}</h2>
-          <p className="subtitle">Syncing multi-language execution engine and testcase suites.</p>
-          <div className="skeleton-card" />
+      <div className="adaptive-session-container" style={{ alignItems: "center", justifyContent: "center" }}>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ fontSize: "32px", marginBottom: "12px" }}>⚡</div>
+          <h3 style={{ color: "#F8FAFC", margin: 0 }}>
+            {isVirtual ? "Loading Virtual Contest IDE..." : "Loading Coding Assessment..."}
+          </h3>
+          <p style={{ color: "#94A3B8", fontSize: "14px", marginTop: "6px" }}>
+            Syncing primary compiler engine ({PROVIDER_LABELS[primaryProvider] || primaryProvider}) and testcase suites.
+          </p>
         </div>
       </div>
     );
   }
 
   const passedCount = results.filter((r) => r.passed).length;
-  const monacoLang = language === "cpp" ? "cpp" : language === "c" ? "c" : language === "python" ? "python" : "java";
+  const allCurrentPassed = results.length > 0 && passedCount === results.length;
+  const monacoLang = language === "cpp" || language === "c" ? "cpp" : language;
 
   return (
     <ActiveExamGuard examId={exam?.id || examId} examType="CODING_EXAM" title={exam?.title || "Coding Exam"}>
-      <div className="adaptive-session-view" style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
+      <div className="adaptive-session-container">
+        <LiveExamOverlays
+          sessionReplaced={sessionReplaced}
+          coordinatorMessage={coordinatorMessage}
+          onDismissMessage={() => setCoordinatorMessage(null)}
+          coordinatorHold={coordinatorHold}
+          holdMessage={holdMessage}
+          terminatedInfo={terminatedInfo}
+        />
 
-        {/* Offline Protection Screen (Keeps editor & code safe!) */}
-        {isOffline && (
-          <AdaptiveOfflineScreen
-            sessionData={{ title: exam.title, reconnectCount: 1, maxReconnects: 3 }}
-            currentQuestionNumber={current + 1}
-            onReconnect={async () => {
-              setIsOffline(false);
-            }}
-            onExitToHub={() => navigate("/dashboard")}
-          />
-        )}
-
-        {/* In-App Coordinator Warning Banner (Preserves Fullscreen!) */}
-        {coordinatorMessage && (
-          <div
-            style={{
-              position: "fixed",
-              top: 20,
-              left: "50%",
-              transform: "translateX(-50%)",
-              zIndex: 99999,
-              background: "linear-gradient(135deg, rgba(245, 158, 11, 0.98), rgba(217, 119, 6, 0.98))",
-              color: "#FFFFFF",
-              padding: "12px 24px",
-              borderRadius: "12px",
-              boxShadow: "0 12px 36px rgba(245, 158, 11, 0.5)",
-              display: "flex",
-              alignItems: "center",
-              gap: "16px",
-              maxWidth: "90%",
-              border: "1px solid rgba(255, 255, 255, 0.35)",
-              backdropFilter: "blur(8px)"
-            }}
-          >
-            <span style={{ fontSize: "1.4rem" }}>⚠️</span>
-            <div>
-              <strong style={{ display: "block", fontSize: "0.9rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                Instruction / Warning from Coordinator
-              </strong>
-              <span style={{ fontSize: "0.92rem", fontWeight: 600 }}>{coordinatorMessage}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCoordinatorMessage(null)}
-              style={{
-                background: "rgba(0, 0, 0, 0.35)",
-                border: "1px solid rgba(255, 255, 255, 0.4)",
-                color: "#FFFFFF",
-                borderRadius: "6px",
-                padding: "6px 14px",
-                cursor: "pointer",
-                fontWeight: 700,
-                fontSize: "12px"
+        {/* Shared AI Proctoring Overlay */}
+        {!submissionResult && !virtualResult && !terminatedInfo && !sessionReplaced && (
+          <Suspense fallback={null}>
+            <ProctoringOverlay
+              examId={exam.id}
+              paused={coordinatorHold}
+              isVirtual={isVirtual}
+              initialStrikes={strikeCount}
+              tabToken={tabToken}
+              onStrikeUpdate={setStrikeCount}
+              getLatestSubmissionData={() => ({ score: scoreRef.current })}
+              onTerminate={(reason, serverData) => {
+                if (isVirtual) {
+                  autoSubmittedRef.current = true;
+                  submitExam(reason || "Virtual contest concluded due to proctoring limit.");
+                  return;
+                }
+                finalizeAsTerminated({
+                  reason: serverData?.reason || reason || "Exam Terminated & Auto-Submitted due to proctoring violation limits.",
+                  score: serverData?.score ?? scoreRef.current,
+                  totalMarks: serverData?.totalMarks ?? exam?.totalMarks ?? 100
+                });
               }}
-            >
-              Acknowledge
-            </button>
-          </div>
+            />
+          </Suspense>
         )}
 
-        {/* In-App Coordinator Hold / Waiting Overlay (Resumes In-Place!) */}
-        {coordinatorHold && (
-          <div
-            style={{
-              position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: "rgba(10, 15, 29, 0.95)",
-              backdropFilter: "blur(12px)",
-              zIndex: 99998,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "24px",
-              textAlign: "center"
-            }}
-          >
-            <div
-              className="card"
-              style={{
-                maxWidth: "520px",
-                padding: "36px 32px",
-                background: "rgba(15, 23, 42, 0.95)",
-                border: "1px solid rgba(255, 255, 255, 0.15)",
-                borderRadius: "16px",
-                boxShadow: "0 24px 60px rgba(0, 0, 0, 0.8)"
-              }}
-            >
-              <div style={{ fontSize: "3rem", marginBottom: "12px" }}>⏸️</div>
-              <h2 style={{ color: "#F8FAFC", marginBottom: "8px", fontSize: "1.5rem" }}>
-                Session Paused by Coordinator
-              </h2>
-              <p style={{ color: "#94A3B8", fontSize: "0.9rem", lineHeight: "1.6", marginBottom: "24px" }}>
-                Your coordinator has temporarily placed your examination session on hold. Please remain on this screen.
-                Your editor is securely locked and your timer is paused. The session will automatically resume as soon as the coordinator releases the hold.
-              </p>
-              <div
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "8px",
-                  padding: "8px 16px",
-                  borderRadius: "20px",
-                  background: "rgba(255, 255, 255, 0.08)",
-                  fontSize: "12px",
-                  color: "#CBD5E1"
-                }}
-              >
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#FBBF24" }} />
-                Listening for coordinator resume signal...
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* In-App Coordinator Terminated Disqualification Modal */}
-        {terminatedReason && (
-          <div
-            style={{
-              position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: "rgba(10, 15, 29, 0.97)",
-              backdropFilter: "blur(12px)",
-              zIndex: 99999,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "24px",
-              textAlign: "center"
-            }}
-          >
-            <div
-              className="card"
-              style={{
-                maxWidth: "520px",
-                padding: "40px 32px",
-                background: "rgba(15, 23, 42, 0.95)",
-                border: "1px solid rgba(239, 68, 68, 0.4)",
-                borderRadius: "16px",
-                boxShadow: "0 24px 60px rgba(0, 0, 0, 0.8)"
-              }}
-            >
-              <div style={{ fontSize: "3.2rem", marginBottom: "12px" }}>🚫</div>
-              <div className="hero-badge" style={{ color: "#F87171", borderColor: "rgba(239, 68, 68, 0.4)", marginBottom: "12px" }}>
-                Examination Disqualified
-              </div>
-              <h2 style={{ color: "#F8FAFC", marginBottom: "10px", fontSize: "1.6rem" }}>
-                Session Revoked
-              </h2>
-              <p style={{ color: "#94A3B8", fontSize: "0.92rem", lineHeight: "1.6", marginBottom: "28px" }}>
-                {terminatedReason}
-              </p>
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={() => navigate("/dashboard")}
-                style={{ padding: "10px 26px", fontSize: "0.95rem" }}
-              >
-                Return to Dashboard
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Background AI Proctoring Overlay */}
-        <Suspense fallback={null}>
-          <ProctoringOverlay
-            examId={exam.id}
-            onTerminate={() => {
-              clearCodingExamCache(exam.id, questions);
-              releaseGlobalActiveExamLock();
-              setTerminatedReason("Exam terminated due to exceeding proctoring violation limits.");
-            }}
-          />
-        </Suspense>
-
-        {/* Modern Platinum Starlight Header Bar */}
+        {/* Adaptive-Style Header Bar */}
         <div className="session-header-bar">
           <div className="session-header-left">
             <Link to="/dashboard" style={{ display: "flex", alignItems: "center", textDecoration: "none" }}>
@@ -863,9 +778,7 @@ export default function CodingExam() {
             </Link>
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <h2 className="session-title">
-                  {exam.title}
-                </h2>
+                <h2 className="session-title">{exam.title}</h2>
                 {isVirtual ? (
                   <span className="adaptive-badge-ai" style={{ background: "rgba(99, 102, 241, 0.2)", color: "#818CF8", borderColor: "#6366F1" }}>
                     🚀 Virtual Contest
@@ -875,41 +788,79 @@ export default function CodingExam() {
                 )}
               </div>
               <span style={{ fontSize: "11px", color: "#94A3B8" }}>
-                Problem {current + 1} of {questions.length} · Score: {score} Marks
+                Problem {current + 1} of {questions.length} · Score: {score} / {exam.totalMarks || 100} Marks
               </span>
             </div>
           </div>
 
-          {/* Problem Navigation Switcher Pills */}
+          {/* Step Tabs */}
           <div className="session-step-tabs">
             {questions.map((item, idx) => {
-              const isSelected = idx === current;
-              const hasResults = results && current === idx && results.length > 0;
-              const curPassed = hasResults ? results.filter((r) => r.passed).length : 0;
+              const itemRes = resultsPerQuestion[item.id] || [];
+              const hasResults = itemRes.length > 0;
+              const curPassed = hasResults ? itemRes.filter((r) => r.passed).length : 0;
               const totalCount = (item.testCases || []).length || 5;
+              const isPassed = hasResults && curPassed === totalCount;
+              const isSaved = Boolean(savedPerQuestion[item.id]);
 
               return (
                 <button
-                  key={idx}
+                  key={item.id || idx}
                   type="button"
-                  className={`step-tab-btn ${isSelected ? "active" : ""}`}
+                  className={`step-tab-btn ${current === idx ? "active" : ""} ${isSaved || isPassed ? (isPassed ? "passed" : "partial") : ""}`}
                   onClick={() => handleSelectQuestion(idx)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px"
-                  }}
+                  style={{ display: "flex", alignItems: "center", gap: "6px" }}
                 >
                   Problem {idx + 1}
                   {hasResults ? (
-                    <span style={{ fontSize: "10px", fontWeight: "700", color: curPassed === totalCount ? "#34D399" : "#FBBF24" }}>
+                    <span style={{ fontSize: "10px", fontWeight: "700", color: isPassed ? "#34D399" : "#FBBF24" }}>
                       ({curPassed}/{totalCount})
                     </span>
+                  ) : isSaved ? (
+                    <span>✓</span>
                   ) : null}
                 </button>
               );
             })}
           </div>
+
+          {!isVirtual && (
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  background: strikeCount >= 2 ? "rgba(239, 68, 68, 0.2)" : "rgba(30, 41, 59, 0.8)",
+                  border: `1px solid ${strikeCount >= 2 ? "#EF4444" : "rgba(255, 255, 255, 0.12)"}`,
+                  borderRadius: "10px",
+                  padding: "6px 10px",
+                  fontSize: "12px",
+                  fontWeight: "700",
+                  color: strikeCount >= 2 ? "#FCA5A5" : "#CBD5E1"
+                }}
+              >
+                <span>⚠️ Strikes: <strong>{strikeCount} / 3</strong></span>
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  background: disconnectCount >= 3 ? "rgba(239, 68, 68, 0.2)" : "rgba(30, 41, 59, 0.8)",
+                  border: `1px solid ${disconnectCount >= 3 ? "#EF4444" : "rgba(255, 255, 255, 0.12)"}`,
+                  borderRadius: "10px",
+                  padding: "6px 10px",
+                  fontSize: "12px",
+                  fontWeight: "700",
+                  color: disconnectCount >= 3 ? "#FCA5A5" : "#CBD5E1"
+                }}
+              >
+                <span>🔄 Re-entry: <strong>{disconnectCount} / {maxDisconnects}</strong></span>
+              </div>
+            </div>
+          )}
 
           {/* Live Per-Question & Remaining Timers */}
           <div
@@ -934,21 +885,21 @@ export default function CodingExam() {
             </span>
             <span style={{ color: "rgba(255, 255, 255, 0.2)" }}>|</span>
             <span style={{ color: remainingSeconds != null && remainingSeconds <= 300 ? "#EF4444" : "#FBBF24", fontWeight: "600" }}>
-              ⏳ Left: {formatTimer(remainingSeconds != null ? remainingSeconds : (exam.duration * 60 - totalSessionSeconds))}
+              ⏳ Left: {formatTimer(remainingSeconds != null ? remainingSeconds : exam.duration * 60 - totalSessionSeconds)}
             </span>
           </div>
 
           <button
             className="btn-primary-gradient"
             style={{ padding: "8px 20px", fontSize: "13px", fontWeight: 700 }}
-            onClick={submitExam}
-            disabled={submitting}
+            onClick={() => submitExam()}
+            disabled={submitting || coordinatorHold}
           >
-            {submitting ? "Submitting..." : isVirtual ? "🚀 Finish Virtual Contest" : "🚀 Submit Exam"}
+            {submitting ? "Submitting..." : isVirtual ? "🚀 Finish Contest" : "🚀 Submit Exam"}
           </button>
         </div>
 
-        {/* WASM In-Browser Compiler Status Banner */}
+        {/* Admin Primary Compiler & WASM Cache Status Banner */}
         <div
           style={{
             background: wasmReady ? "rgba(16, 185, 129, 0.08)" : "rgba(99, 102, 241, 0.12)",
@@ -958,10 +909,25 @@ export default function CodingExam() {
             justifyContent: "space-between",
             alignItems: "center",
             fontSize: "12px",
-            color: wasmReady ? "#34D399" : "#E2E8F0"
+            color: wasmReady ? "#34D399" : "#E2E8F0",
+            flexWrap: "wrap",
+            gap: "8px"
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <span
+              style={{
+                fontSize: "11px",
+                padding: "2px 8px",
+                borderRadius: "4px",
+                background: "rgba(124, 58, 237, 0.2)",
+                border: "1px solid rgba(167, 139, 250, 0.4)",
+                color: "#DDD6FE",
+                fontWeight: 700
+              }}
+            >
+              ⚙️ Primary Compiler: {PROVIDER_LABELS[primaryProvider] || primaryProvider}
+            </span>
             <span>{wasmReady ? "⚡" : "📦"}</span>
             <span>{wasmMessage}</span>
             {wasmStats && (
@@ -1003,464 +969,428 @@ export default function CodingExam() {
           </div>
         </div>
 
-        {/* Main Split Layout: Left Problem Pane, Right Editor Pane */}
-        {q && (
-          <div className="session-main-split">
-            {/* Left Problem Pane */}
-            <div className="session-problem-pane">
-              <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
-                <span
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: "700",
-                    padding: "4px 10px",
-                    borderRadius: "6px",
-                    background: "rgba(16, 185, 129, 0.15)",
-                    border: "1px solid rgba(16, 185, 129, 0.4)",
-                    color: "#34D399",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px"
-                  }}
-                >
-                  Problem {current + 1} of {questions.length}
-                </span>
+        {/* Main Split Layout (Exact Adaptive Exam Layout) */}
+        <div className="session-main-split">
+          {/* Left Problem Pane */}
+          <div className="session-problem-pane">
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: "700",
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  background: "rgba(16, 185, 129, 0.15)",
+                  border: "1px solid rgba(16, 185, 129, 0.4)",
+                  color: "#34D399",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px"
+                }}
+              >
+                Problem {current + 1} of {questions.length}
+              </span>
 
-                <span
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: "700",
-                    padding: "3px 8px",
-                    borderRadius: "6px",
-                    background: "rgba(124, 58, 237, 0.15)",
-                    color: "#A78BFA"
-                  }}
-                >
-                  Worth: {q.marks || 100} Marks
-                </span>
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: "700",
+                  padding: "3px 8px",
+                  borderRadius: "6px",
+                  background: "rgba(124, 58, 237, 0.15)",
+                  color: "#A78BFA"
+                }}
+              >
+                Worth: {q.marks || 100} Marks
+              </span>
 
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: "600",
+                  padding: "3px 8px",
+                  borderRadius: "6px",
+                  background: "rgba(99, 102, 241, 0.15)",
+                  color: "#818CF8"
+                }}
+              >
+                Difficulty: {q.difficulty || "MEDIUM"}
+              </span>
+
+              {q.pattern && (
                 <span
                   style={{
                     fontSize: "11px",
                     fontWeight: "600",
                     padding: "3px 8px",
                     borderRadius: "6px",
-                    background: "rgba(99, 102, 241, 0.15)",
-                    color: "#818CF8"
+                    background: "rgba(245, 158, 11, 0.15)",
+                    color: "#FBBF24"
                   }}
                 >
-                  Difficulty: {q.difficulty || "MEDIUM"}
+                  {q.pattern}
                 </span>
+              )}
+            </div>
 
-                {q.pattern && (
-                  <span
+            <h2 style={{ fontSize: "20px", fontWeight: "700", margin: "0 0 16px", color: "#F8FAFC" }}>
+              {q.title}
+            </h2>
+
+            <div
+              style={{
+                fontSize: "14px",
+                lineHeight: "1.7",
+                color: "#CBD5E1",
+                whiteSpace: "pre-wrap",
+                marginBottom: "24px"
+              }}
+            >
+              {(q.description || "")
+                .replace(/\\r\\n/g, "\n")
+                .replace(/\\n/g, "\n")
+                .replace(/\\t/g, "    ")}
+            </div>
+
+            {/* Test Cases Overview */}
+            <div style={{ marginTop: "24px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+                <h4 style={{ fontSize: "14px", color: "#94A3B8", margin: 0, textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                  Test Cases ({(q.testCases || []).length} Total)
+                </h4>
+                <span style={{ fontSize: "11px", color: "#64748B" }}>Calibrated Evaluation Suite</span>
+              </div>
+
+              {(q.testCases || []).map((tc, idx) => {
+                const cat = (tc.category || "").toUpperCase();
+                const isStress = cat === "STRESS" || cat === "SCALE_STRESS";
+                const isTrap = cat === "DEFECT_TRAP";
+                const isBoundary = cat === "BOUNDARY";
+
+                return (
+                  <div
+                    key={idx}
                     style={{
-                      fontSize: "11px",
-                      fontWeight: "600",
-                      padding: "3px 8px",
-                      borderRadius: "6px",
-                      background: "rgba(245, 158, 11, 0.15)",
-                      color: "#FBBF24"
+                      background: "rgba(30, 41, 59, 0.7)",
+                      border: `1px solid ${isStress ? "rgba(245, 158, 11, 0.3)" : isTrap ? "rgba(239, 68, 68, 0.3)" : "rgba(255, 255, 255, 0.08)"}`,
+                      borderRadius: "10px",
+                      padding: "12px 16px",
+                      marginBottom: "10px",
+                      fontSize: "12px"
                     }}
                   >
-                    {q.pattern}
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
+                      <span style={{ fontWeight: "700", color: "#E2E8F0" }}>
+                        Test Case {idx + 1}
+                        {cat && (
+                          <span
+                            style={{
+                              marginLeft: "8px",
+                              fontSize: "10px",
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                              fontWeight: 700,
+                              background: isStress
+                                ? "rgba(245, 158, 11, 0.2)"
+                                : isTrap
+                                ? "rgba(239, 68, 68, 0.2)"
+                                : isBoundary
+                                ? "rgba(168, 85, 247, 0.2)"
+                                : "rgba(16, 185, 129, 0.2)",
+                              color: isStress ? "#FBBF24" : isTrap ? "#F87171" : isBoundary ? "#C084FC" : "#34D399"
+                            }}
+                          >
+                            {cat}
+                          </span>
+                        )}
+                      </span>
+                      <span style={{ color: tc.sample !== false ? "#10B981" : "#A78BFA", fontSize: "11px" }}>
+                        {tc.sample !== false ? "Sample" : "Hidden Evaluation"}
+                      </span>
+                    </div>
+
+                    <div style={{ marginTop: "6px" }}>
+                      <div style={{ fontSize: "11px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase", marginBottom: "2px" }}>
+                        Input:
+                      </div>
+                      <pre
+                        style={{
+                          margin: "0 0 6px",
+                          padding: "6px 10px",
+                          background: "rgba(0, 0, 0, 0.4)",
+                          borderRadius: "6px",
+                          fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-all",
+                          fontSize: "12px",
+                          color: "#E2E8F0",
+                          maxHeight: "100px",
+                          overflowY: "auto"
+                        }}
+                      >
+                        {formatTestCaseInputPreview(tc.input)}
+                      </pre>
+
+                      <div style={{ fontSize: "11px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase", marginBottom: "2px" }}>
+                        Expected Output:
+                      </div>
+                      <pre
+                        style={{
+                          margin: "0",
+                          padding: "6px 10px",
+                          background: "rgba(0, 0, 0, 0.4)",
+                          borderRadius: "6px",
+                          fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-all",
+                          fontSize: "12px",
+                          color: "#34D399",
+                          maxHeight: "100px",
+                          overflowY: "auto"
+                        }}
+                      >
+                        {tc.expectedOutput || tc.output || "(empty)"}
+                      </pre>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right Code Editor Pane */}
+          <div className="session-editor-pane">
+            <div className="editor-toolbar">
+              <select
+                value={language}
+                onChange={(e) => handleLanguageChange(e.target.value)}
+                className="language-selector"
+                disabled={coordinatorHold}
+              >
+                <option value="java">Java 17 (OpenJDK)</option>
+                <option value="python">Python 3.11 (Pyodide WASM)</option>
+                <option value="cpp">C++ (GCC/Clang)</option>
+                <option value="c">C (GCC)</option>
+              </select>
+
+              <div className="editor-actions" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="btn-run-code"
+                  onClick={runTests}
+                  disabled={executing || coordinatorHold}
+                >
+                  {executing ? `Running (${PROVIDER_LABELS[primaryProvider] || primaryProvider})...` : <><span>▶</span> Run Code</>}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAnswer}
+                  disabled={executing || coordinatorHold}
+                  style={{
+                    background: savedPerQuestion[q.id] ? "rgba(16, 185, 129, 0.18)" : "rgba(255, 255, 255, 0.08)",
+                    color: savedPerQuestion[q.id] ? "#34D399" : "#E2E8F0",
+                    border: `1px solid ${savedPerQuestion[q.id] ? "rgba(16, 185, 129, 0.4)" : "rgba(255, 255, 255, 0.15)"}`,
+                    borderRadius: "8px",
+                    padding: "6px 14px",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px"
+                  }}
+                >
+                  <span>💾</span>
+                  {savedPerQuestion[q.id] ? "Answer Saved ✓" : "Save Answer"}
+                </button>
+              </div>
+            </div>
+
+            {/* Monaco Editor */}
+            <div style={{ flex: 1, position: "relative", minHeight: "340px" }}>
+              <Editor
+                height="100%"
+                language={monacoLang}
+                theme="vs-dark"
+                value={currentCode}
+                onChange={handleCodeChange}
+                options={{
+                  readOnly: coordinatorHold || Boolean(terminatedInfo),
+                  fontSize: 13,
+                  fontFamily: "'Fira Code', 'Courier New', monospace",
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                  tabSize: 4
+                }}
+              />
+            </div>
+
+            {/* Resizable Splitter */}
+            <ResizableTestcaseSplitter
+              height={resultsPanelHeight}
+              onHeightChange={setResultsPanelHeight}
+              minHeight={140}
+              maxHeight={560}
+              label={`Execution Results (${(q?.testCases || []).length || 5} Test Cases)`}
+            />
+
+            {/* Test Results Output Panel */}
+            <div
+              className="test-results-panel"
+              style={{
+                height: `${resultsPanelHeight}px`,
+                maxHeight: `${resultsPanelHeight}px`,
+                overflowY: "auto"
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                <span style={{ fontSize: "12px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase" }}>
+                  Execution Results {results.length > 0 && `(${passedCount}/${results.length} Passed)`}
+                </span>
+                {allCurrentPassed && (
+                  <span style={{ fontSize: "12px", color: "#34D399", fontWeight: "700" }}>
+                    ✓ All {results.length} Test Cases Passed!
                   </span>
                 )}
               </div>
 
-              <h2 style={{ fontSize: "20px", fontWeight: "700", margin: "0 0 16px", color: "#F8FAFC" }}>
-                {q.title}
-              </h2>
-
-              <div
-                style={{
-                  fontSize: "14px",
-                  lineHeight: "1.7",
-                  color: "#CBD5E1",
-                  whiteSpace: "pre-wrap",
-                  marginBottom: "24px"
-                }}
-              >
-                {(q.description || "")
-                  .replace(/\\r\\n/g, "\n")
-                  .replace(/\\n/g, "\n")
-                  .replace(/\\t/g, "    ")}
-              </div>
-
-              {/* Test Cases Overview Suite */}
-              <div style={{ marginTop: "24px" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <h4 style={{ fontSize: "14px", color: "#94A3B8", margin: 0, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                    TEST CASES ({(q.testCases || []).length} TOTAL)
-                  </h4>
-                  <span style={{ fontSize: "11px", color: "#64748B" }}>5-Case Calibrated Suite</span>
+              {results.length === 0 ? (
+                <div style={{ color: "#64748B", fontSize: "12px", padding: "10px 0" }}>
+                  Click <strong>Run Code</strong> to execute and validate your solution via{" "}
+                  <strong>{PROVIDER_LABELS[primaryProvider] || primaryProvider}</strong>.
                 </div>
-
-                {(q.testCases || []).map((tc, idx) => {
-                  const cat = (tc.category || "").toUpperCase();
+              ) : (
+                results.map((r, i) => {
+                  const isTle = r.status === "TIME_LIMIT_EXCEEDED" || (r.duration != null && r.duration >= 3000);
+                  const cat = (r.category || "").toUpperCase();
                   const isStress = cat === "STRESS" || cat === "SCALE_STRESS";
                   const isTrap = cat === "DEFECT_TRAP";
                   const isBoundary = cat === "BOUNDARY";
 
                   return (
                     <div
-                      key={idx}
+                      key={i}
+                      className={`testcase-card ${r.passed ? "passed" : "failed"}`}
                       style={{
-                        background: "rgba(30, 41, 59, 0.7)",
-                        border: `1px solid ${isStress ? "rgba(245, 158, 11, 0.3)" : isTrap ? "rgba(239, 68, 68, 0.3)" : "rgba(255, 255, 255, 0.08)"}`,
-                        borderRadius: "10px",
-                        padding: "12px 16px",
-                        marginBottom: "10px",
-                        fontSize: "12px"
+                        borderColor: isTle ? "rgba(245, 158, 11, 0.5)" : undefined,
+                        background: isTle ? "rgba(245, 158, 11, 0.08)" : undefined
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
-                        <span style={{ fontWeight: "700", color: "#E2E8F0" }}>
-                          Test Case {idx + 1}
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                          <span style={{ fontWeight: "700", color: isTle ? "#FBBF24" : r.passed ? "#34D399" : "#F43F5E" }}>
+                            {r.passed ? `✓ Test Case ${r.caseNum} Passed` : isTle ? `⏳ Test Case ${r.caseNum} TLE` : `✕ Test Case ${r.caseNum} Failed`}
+                          </span>
                           {cat && (
                             <span
                               style={{
-                                marginLeft: "8px",
                                 fontSize: "10px",
                                 padding: "2px 6px",
                                 borderRadius: "4px",
-                                fontWeight: 700,
-                                background: isStress
-                                  ? "rgba(245, 158, 11, 0.2)"
-                                  : isTrap
-                                  ? "rgba(239, 68, 68, 0.2)"
-                                  : isBoundary
-                                  ? "rgba(168, 85, 247, 0.2)"
-                                  : "rgba(16, 185, 129, 0.2)",
-                                color: isStress
-                                  ? "#FBBF24"
-                                  : isTrap
-                                  ? "#F87171"
-                                  : isBoundary
-                                  ? "#C084FC"
-                                  : "#34D399"
+                                fontWeight: "700",
+                                background: isStress ? "rgba(245, 158, 11, 0.2)" : isTrap ? "rgba(239, 68, 68, 0.2)" : isBoundary ? "rgba(168, 85, 247, 0.2)" : "rgba(16, 185, 129, 0.2)",
+                                color: isStress ? "#FBBF24" : isTrap ? "#F87171" : isBoundary ? "#C084FC" : "#34D399"
                               }}
                             >
                               {cat}
                             </span>
                           )}
-                        </span>
-                        <span style={{ color: tc.sample !== false ? "#10B981" : "#A78BFA", fontSize: "11px" }}>
-                          {tc.sample !== false ? "Sample" : "Hidden Evaluation"}
-                        </span>
+                          {isTle && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: "800",
+                                background: "#B45309",
+                                color: "#FEF3C7",
+                                padding: "2px 8px",
+                                borderRadius: "4px"
+                              }}
+                            >
+                              ⏳ 408 TLE
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "11px", color: "#94A3B8" }}>
+                          {r.provider && (
+                            <span style={{ color: "#A78BFA", fontWeight: 600 }}>{r.provider}</span>
+                          )}
+                          {r.duration != null && <span>⚡ {r.duration}ms</span>}
+                          <span>{r.isSample ? "Sample" : "Hidden"}</span>
+                        </div>
                       </div>
-
-                      <div style={{ marginTop: "6px" }}>
-                        <div style={{ fontSize: "11px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase", marginBottom: "2px" }}>
-                          INPUT:
+                      <div style={{ fontFamily: "monospace", color: "#CBD5E1", fontSize: "11px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                        {r.input && (
+                          <div>
+                            <strong style={{ color: "#94A3B8" }}>Input:</strong>{" "}
+                            <span>{formatTestCaseInputPreview(r.input)}</span>
+                          </div>
+                        )}
+                        <div>
+                          <strong style={{ color: "#94A3B8" }}>Expected:</strong>{" "}
+                          <span style={{ color: "#34D399" }}>{r.expected}</span>
                         </div>
-                        <pre
-                          style={{
-                            margin: "0 0 6px",
-                            padding: "6px 10px",
-                            background: "rgba(0, 0, 0, 0.4)",
-                            borderRadius: "6px",
-                            fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-all",
-                            fontSize: "12px",
-                            color: "#E2E8F0",
-                            maxHeight: "100px",
-                            overflowY: "auto"
-                          }}
-                        >
-                          {formatTestCaseInputPreview(tc.input)}
-                        </pre>
-
-                        <div style={{ fontSize: "11px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase", marginBottom: "2px" }}>
-                          EXPECTED OUTPUT:
+                        <div>
+                          <strong style={{ color: "#94A3B8" }}>Your Output:</strong>{" "}
+                          <span style={{ color: isTle ? "#FBBF24" : r.passed ? "#34D399" : "#F87171" }}>
+                            {r.actual}
+                          </span>
                         </div>
-                        <pre
-                          style={{
-                            margin: "0",
-                            padding: "6px 10px",
-                            background: "rgba(0, 0, 0, 0.4)",
-                            borderRadius: "6px",
-                            fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-all",
-                            fontSize: "12px",
-                            color: "#34D399",
-                            maxHeight: "100px",
-                            overflowY: "auto"
-                          }}
-                        >
-                          {tc.expectedOutput || tc.output || "(empty)"}
-                        </pre>
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                })
+              )}
             </div>
 
-            {/* Right Editor Pane */}
-            <div className="session-editor-pane">
-              {/* Editor Top Toolbar */}
-              <div className="editor-toolbar">
-                <select
-                  value={language}
-                  onChange={(e) => handleLanguageChange(e.target.value)}
-                  className="language-selector"
-                >
-                  <option value="java">Java 17 (OpenJDK)</option>
-                  <option value="python">Python 3.11 (Pyodide WASM)</option>
-                  <option value="cpp">C++ (GCC/Clang)</option>
-                  <option value="c">C (GCC)</option>
-                </select>
-
-                <div className="editor-actions" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                  <button
-                    type="button"
-                    className="btn-run-code"
-                    onClick={runTests}
-                    disabled={executing}
-                  >
-                    {executing ? "Compiling & Running..." : <><span>▶</span> Run Code</>}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (q) {
-                        try {
-                          localStorage.setItem(getDraftCodeKey(examId, q.id), codeRef.current || "");
-                          localStorage.setItem(getDraftLangKey(examId, q.id), language);
-                          alert("✓ Answer saved successfully for Problem " + (current + 1));
-                        } catch {}
-                      }
-                    }}
-                    disabled={executing}
-                    style={{
-                      background: "rgba(255, 255, 255, 0.08)",
-                      color: "#E2E8F0",
-                      border: "1px solid rgba(255, 255, 255, 0.15)",
-                      borderRadius: "8px",
-                      padding: "6px 14px",
-                      fontSize: "12px",
-                      fontWeight: 700,
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "6px"
-                    }}
-                  >
-                    <span>💾</span> Save Answer
-                  </button>
-                </div>
-              </div>
-
-              {/* Monaco Code Editor */}
-              <div style={{ flex: 1, minHeight: "360px" }}>
-                <Editor
-                  key={`${current}-${language}`}
-                  height="100%"
-                  language={monacoLang}
-                  defaultValue={codeRef.current}
-                  theme="vs-dark"
-                  options={{
-                    fontSize: 14,
-                    fontFamily: "var(--font-mono, monospace)",
-                    minimap: { enabled: false },
-                    scrollBeyondLastLine: false,
-                    automaticLayout: true,
-                    lineNumbers: "on",
-                    wordWrap: "on",
-                    wrappingIndent: "indent",
-                    tabSize: 4
-                  }}
-                  onChange={(v) => {
-                    const val = v || "";
-                    codeRef.current = val;
-                    if (q) {
-                      try {
-                        localStorage.setItem(getDraftCodeKey(examId, q.id), val);
-                      } catch {}
-                    }
-                  }}
-                />
-              </div>
-
-              {/* Resizable Test Case Splitter & Output Console */}
-              <ResizableTestcaseSplitter
-                height={resultsPanelHeight}
-                onHeightChange={setResultsPanelHeight}
-                minHeight={140}
-                maxHeight={560}
-                label={`Execution Results (${(q?.testCases || []).length || 5} Test Cases)`}
-              />
-
-              <div
-                className="test-results-panel"
-                style={{
-                  height: `${resultsPanelHeight}px`,
-                  maxHeight: `${resultsPanelHeight}px`,
-                  overflowY: "auto"
-                }}
+            {/* Bottom Problem Progression Bar */}
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "12px 20px",
+                background: "rgba(15, 23, 42, 0.8)",
+                borderTop: "1px solid rgba(255, 255, 255, 0.08)"
+              }}
+            >
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => handleSelectQuestion(Math.max(0, current - 1))}
+                disabled={current === 0}
+                style={{ padding: "8px 18px", fontSize: "0.85rem" }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-                  <span style={{ fontSize: "12px", fontWeight: "700", color: "#94A3B8", textTransform: "uppercase" }}>
-                    EXECUTION RESULTS {results.length > 0 && `(${passedCount}/${results.length} Passed)`}
-                  </span>
-                  {results.length > 0 && passedCount === results.length && (
-                    <span style={{ fontSize: "12px", color: "#34D399", fontWeight: "700" }}>
-                      ✓ All {results.length} Test Cases Passed!
-                    </span>
-                  )}
-                </div>
+                ← Previous Problem
+              </button>
 
-                {results.length === 0 ? (
-                  <div style={{ color: "#64748B", fontSize: "12px", padding: "10px 0" }}>
-                    Click <strong>Run Code</strong> to execute and save your solution against all 5 calibrated test cases (including scale stress).
-                  </div>
+              <div style={{ display: "flex", gap: "10px" }}>
+                {current < questions.length - 1 ? (
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={() => handleSelectQuestion(current + 1)}
+                    style={{ padding: "8px 20px", fontSize: "0.85rem", background: "linear-gradient(135deg, #4F46E5, #6366F1)", border: "none" }}
+                  >
+                    Next Problem ({current + 2} of {questions.length}) →
+                  </button>
                 ) : (
-                  results.map((r, i) => {
-                    const isTle = r.status === "TIME_LIMIT_EXCEEDED";
-                    const tcItem = (q?.testCases || [])[i] || {};
-                    const cat = (tcItem.category || "").toUpperCase();
-                    const isStress = cat === "STRESS";
-                    const isTrap = cat === "DEFECT_TRAP";
-                    const isBoundary = cat === "BOUNDARY";
-
-                    return (
-                      <div
-                        key={i}
-                        className={`testcase-card ${r.passed ? "passed" : "failed"}`}
-                        style={{
-                          borderColor: isTle ? "rgba(245, 158, 11, 0.5)" : undefined,
-                          background: isTle ? "rgba(245, 158, 11, 0.08)" : undefined
-                        }}
-                      >
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <span style={{ fontWeight: "700", color: isTle ? "#FBBF24" : (r.passed ? "#34D399" : "#F43F5E") }}>
-                              {r.passed ? `✓ Test Case ${i + 1} Passed` : isTle ? `⏳ Test Case ${i + 1} TLE` : `✕ Test Case ${i + 1} Failed`}
-                            </span>
-                            {cat && (
-                              <span
-                                style={{
-                                  fontSize: "10px",
-                                  padding: "2px 6px",
-                                  borderRadius: "4px",
-                                  fontWeight: "700",
-                                  background: isStress ? "rgba(245, 158, 11, 0.2)" : (isTrap ? "rgba(239, 68, 68, 0.2)" : (isBoundary ? "rgba(168, 85, 247, 0.2)" : "rgba(16, 185, 129, 0.2)")),
-                                  color: isStress ? "#FBBF24" : (isTrap ? "#F87171" : (isBoundary ? "#C084FC" : "#34D399"))
-                                }}
-                              >
-                                {cat}
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "11px", color: "#94A3B8" }}>
-                            {r.duration != null && <span>⚡ {r.duration}ms</span>}
-                            <span>{tcItem.sample !== false ? "Sample" : "Hidden"}</span>
-                          </div>
-                        </div>
-                        <div style={{ fontFamily: "monospace", color: "#CBD5E1", fontSize: "11px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                          {tcItem.input && (
-                            <div>
-                              <strong style={{ color: "#94A3B8" }}>Input:</strong>{" "}
-                              <span>{formatTestCaseInputPreview(tcItem.input)}</span>
-                            </div>
-                          )}
-                          <div>
-                            <strong style={{ color: "#94A3B8" }}>Expected:</strong>{" "}
-                            <span style={{ color: "#34D399" }}>{tcItem.expectedOutput || tcItem.output || "(empty)"}</span>
-                          </div>
-                          {r.output != null && (
-                            <div>
-                              <strong style={{ color: "#94A3B8" }}>Actual:</strong>{" "}
-                              <span style={{ color: r.passed ? "#34D399" : "#F87171" }}>{r.output}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
+                  <button
+                    type="button"
+                    className="btn-primary-gradient"
+                    onClick={() => submitExam()}
+                    disabled={submitting || coordinatorHold}
+                    style={{ padding: "8px 24px", fontSize: "0.88rem" }}
+                  >
+                    {submitting ? "Evaluating Final Submission..." : "🚀 Submit Entire Examination"}
+                  </button>
                 )}
-              </div>
-
-              {/* Floating Next Problem Switcher Button */}
-              {current < questions.length - 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectQuestion(current + 1)}
-                  style={{
-                    position: "fixed",
-                    bottom: "24px",
-                    right: "260px",
-                    zIndex: 900,
-                    background: "rgba(15, 23, 42, 0.9)",
-                    border: "1px solid rgba(255, 255, 255, 0.2)",
-                    borderRadius: "8px",
-                    color: "#F8FAFC",
-                    padding: "8px 16px",
-                    fontSize: "12px",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    boxShadow: "0 4px 16px rgba(0, 0, 0, 0.5)",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px"
-                  }}
-                >
-                  Next Problem →
-                </button>
-              )}
-
-              {/* Bottom Problem Progression Bar */}
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "12px 20px",
-                  background: "rgba(15, 23, 42, 0.8)",
-                  borderTop: "1px solid rgba(255, 255, 255, 0.08)"
-                }}
-              >
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => handleSelectQuestion(Math.max(0, current - 1))}
-                  disabled={current === 0}
-                  style={{ padding: "8px 18px", fontSize: "0.85rem" }}
-                >
-                  ← Previous Problem
-                </button>
-
-                <div style={{ display: "flex", gap: "10px" }}>
-                  {current < questions.length - 1 ? (
-                    <button
-                      type="button"
-                      className="primary-btn"
-                      onClick={nextQuestion}
-                      style={{ padding: "8px 20px", fontSize: "0.85rem", background: "linear-gradient(135deg, #4F46E5, #6366F1)", border: "none" }}
-                    >
-                      Next Problem ({current + 2} of {questions.length}) →
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn-primary-gradient"
-                      onClick={submitExam}
-                      disabled={submitting}
-                      style={{ padding: "8px 24px", fontSize: "0.88rem" }}
-                    >
-                      {submitting ? "Evaluating Final Submission..." : "🚀 Submit Entire Examination"}
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
           </div>
-        )}
+        </div>
 
-        {/* Examination Result Modal */}
+        {/* Examination Result Modal (Normal / Virtual Submission) */}
         {(virtualResult || submissionResult) && (() => {
           const activeRes = submissionResult || virtualResult;
           return (

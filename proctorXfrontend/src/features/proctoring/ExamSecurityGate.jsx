@@ -35,6 +35,7 @@ export default function ExamSecurityGate() {
   const [candidatePhoto, setCandidatePhoto] = useState(null);
   const [examType, setExamType] = useState(null);
   const [examTitle, setExamTitle] = useState("");
+  const [sessionTelemetry, setSessionTelemetry] = useState({ strikeCount: 0, disconnectCount: 0, maxDisconnects: 3 });
   const [wasmReady, setWasmReady] = useState(false);
   const [wasmProgress, setWasmProgress] = useState(0);
   const [wasmStats, setWasmStats] = useState(null);
@@ -162,15 +163,28 @@ export default function ExamSecurityGate() {
         .then((response) => {
           setExamType(response.data.examType);
           setExamTitle(response.data.title || "Examination");
+          setSessionTelemetry({
+            strikeCount: response.data.strikeCount || 0,
+            disconnectCount: response.data.disconnectCount || 0,
+            maxDisconnects: response.data.maxDisconnects || 3
+          });
         })
         .catch((error) => {
-          const state = error.response?.data;
-          alert(
-            state === "SESSION_WAITING"
-              ? "You are currently placed on the coordinator waiting list."
-              : "This examination is not available for entry at this time."
-          );
-          navigate("/dashboard");
+          const state = typeof error.response?.data === "string" ? error.response.data : error.response?.data?.message;
+          if (state === "EXAM_ALREADY_SUBMITTED") {
+            const goToVirtual = window.confirm(
+              "You have already submitted this examination and re-entry is locked.\n\nWould you like to practice this assessment as a Virtual Contest?"
+            );
+            if (goToVirtual) {
+              navigate(`/exam/${examId}/security?virtual=true`);
+              return;
+            }
+          } else if (state === "SESSION_WAITING") {
+            alert("You are currently placed on the coordinator waiting list. Please wait for your coordinator to resume your exam.");
+          } else {
+            alert("This examination is not available for entry at this time.");
+          }
+          navigate("/exams/today");
         });
     }
 
@@ -325,6 +339,11 @@ export default function ExamSecurityGate() {
       return;
     }
 
+    try {
+      localStorage.removeItem(`proctorx_exam_finalized_${examId}`);
+      localStorage.removeItem(`proctorx_active_tab_${examId}`);
+    } catch {}
+
     const query = isVirtual ? "?virtual=true" : "";
     navigate(examType === "CODING" ? `/exam/${examId}/start-coding${query}` : `/exam/${examId}/start${query}`);
   }
@@ -352,6 +371,22 @@ export default function ExamSecurityGate() {
               ? "Complete the readiness protocol to begin your timed, proctored practice session."
               : "Complete the 4-step biometric security protocol before your timed examination begins."}
           </p>
+          {!isAdaptive && !isVirtual && (sessionTelemetry.strikeCount > 0 || sessionTelemetry.disconnectCount > 0) && (
+            <div
+              style={{
+                marginTop: 10,
+                padding: "8px 14px",
+                borderRadius: 8,
+                background: "rgba(245, 158, 11, 0.12)",
+                border: "1px solid rgba(245, 158, 11, 0.35)",
+                color: "#FCD34D",
+                fontSize: "0.84rem",
+                fontWeight: 600
+              }}
+            >
+              Resuming Existing Session · Security Strikes: {sessionTelemetry.strikeCount}/3 · Reconnects Used: {sessionTelemetry.disconnectCount}/{sessionTelemetry.maxDisconnects}
+            </div>
+          )}
 
           {/* Rules & Consent */}
           <div style={{ marginTop: 20 }}>

@@ -77,7 +77,7 @@ public class PasswordResetServiceImpl implements PasswordResetService {
 
         tokenRepository.save(resetToken);
 
-        String resetLink = String.format("%s/reset-password?token=%s", frontendUrl, token);
+        String resetLink = String.format("%s/reset-password?token=%s", getBaseFrontendUrl(), token);
         emailService.sendPasswordResetEmail(user.getEmail(), user.getName(), resetLink, isGoogleAccount);
 
         return Map.of(
@@ -126,5 +126,34 @@ public class PasswordResetServiceImpl implements PasswordResetService {
         // Mark token as used
         resetToken.setUsed(true);
         tokenRepository.save(resetToken);
+
+        try {
+            String collegeName = user.getOrganizationName() != null && !user.getOrganizationName().isBlank()
+                    ? user.getOrganizationName()
+                    : "AlgoCortex Security Gateway";
+            emailService.sendSystemNotificationEmail(
+                    user.getEmail(),
+                    user.getName(),
+                    "Account Security",
+                    "Your Password Has Been Updated",
+                    collegeName,
+                    "AlgoCortex Security Team",
+                    "SYSTEM SECURITY",
+                    "Your AlgoCortex account password was updated successfully.\n\n"
+                            + "You can now sign in with your email and new password.\n\n"
+                            + "If you did not perform this change, please contact your administrator immediately.",
+                    "Sign In to AlgoCortex",
+                    getBaseFrontendUrl() + "/login",
+                    ""
+            );
+        } catch (Exception ignored) {}
+    }
+
+    private String getBaseFrontendUrl() {
+        if (frontendUrl == null || frontendUrl.isBlank()) {
+            return "http://localhost:5173";
+        }
+        String trimmed = frontendUrl.trim();
+        return trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
     }
 }

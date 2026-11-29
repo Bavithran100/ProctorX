@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
@@ -48,16 +49,24 @@ public class ExamSubmissionService {
         ExamEntity exam = examRepository.findById(examId)
                 .orElseThrow(() -> new RuntimeException("Exam not found"));
 
-        if (submissionRepository.existsByExam_IdAndStudent_Id(examId, student.getId())) {
+        var sessionOpt = sessionRepository.findByExamAndStudent(exam, student);
+        boolean hasActiveSession = sessionOpt.isPresent() && sessionOpt.get().getStatus() == ExamSessionEntity.Status.ACTIVE;
+
+        if (!hasActiveSession && submissionRepository.existsByExam_IdAndStudent_Id(examId, student.getId())) {
             throw new IllegalStateException("EXAM_ALREADY_SUBMITTED");
         }
 
-        submission.setExam(exam);
-        submission.setStudent(student);
-        submission.setSubmittedAt(LocalDateTime.now());
+        ExamSubmissionEntity targetSubmission = submissionRepository
+                .findByExam_IdAndStudent_Id(examId, student.getId())
+                .orElse(submission);
+
+        targetSubmission.setExam(exam);
+        targetSubmission.setStudent(student);
+        targetSubmission.setSubmittedAt(LocalDateTime.now());
 
         int score = 0;
         Set<Long> answeredQuestionIds = new HashSet<>();
+        List<AnswerEntity> calculatedAnswers = new ArrayList<>();
 
         for (AnswerEntity ans : submission.getAnswers()) {
             QuestionEntity question = questionRepository
@@ -72,16 +81,32 @@ public class ExamSubmissionService {
                 throw new IllegalArgumentException("A question can only be answered once");
             }
 
-            ans.setSubmission(submission);
+            ans.setSubmission(targetSubmission);
             ans.setQuestion(question);
+            calculatedAnswers.add(ans);
 
             if (question.getCorrectOption().equalsIgnoreCase(ans.getSelectedOption())) {
                 score += question.getMarks();
             }
         }
 
-        submission.setScore(score);
-        submissionRepository.save(submission);
+        if (targetSubmission.getAnswers() != null) {
+            targetSubmission.getAnswers().clear();
+            targetSubmission.getAnswers().addAll(calculatedAnswers);
+        } else {
+            targetSubmission.setAnswers(calculatedAnswers);
+        }
+
+        targetSubmission.setScore(score);
+        submissionRepository.save(targetSubmission);
+
+        if (sessionOpt.isPresent()) {
+            ExamSessionEntity s = sessionOpt.get();
+            s.setStatus(ExamSessionEntity.Status.SUBMITTED);
+            s.setCurrentScore(score);
+            s.setStatusMessage("Your exam has been submitted.");
+            sessionRepository.save(s);
+        }
 
         try {
             emailService.sendExamScoreEmail(
@@ -103,24 +128,44 @@ public class ExamSubmissionService {
     }
 
     public void saveCodingSubmission(ExamSubmissionEntity submission) {
-        if (submissionRepository.existsByExam_IdAndStudent_Id(
-                submission.getExam().getId(),
-                submission.getStudent().getId()
-        )) {
+        Long examId = submission.getExam().getId();
+        Long studentId = submission.getStudent().getId();
+
+        var sessionOpt = sessionRepository.findByExam_IdAndStudent_Id(examId, studentId);
+        boolean hasActiveSession = sessionOpt.isPresent() && sessionOpt.get().getStatus() == ExamSessionEntity.Status.ACTIVE;
+
+        if (!hasActiveSession && submissionRepository.existsByExam_IdAndStudent_Id(examId, studentId)) {
             throw new IllegalStateException("EXAM_ALREADY_SUBMITTED");
         }
 
-        submissionRepository.save(submission);
+        ExamSubmissionEntity targetSub = submissionRepository
+                .findByExam_IdAndStudent_Id(examId, studentId)
+                .orElse(submission);
+
+        targetSub.setExam(submission.getExam());
+        targetSub.setStudent(submission.getStudent());
+        targetSub.setScore(submission.getScore());
+        targetSub.setSubmittedAt(LocalDateTime.now());
+
+        submissionRepository.save(targetSub);
+
+        if (sessionOpt.isPresent()) {
+            ExamSessionEntity s = sessionOpt.get();
+            s.setStatus(ExamSessionEntity.Status.SUBMITTED);
+            s.setCurrentScore(submission.getScore() != null ? submission.getScore() : 0);
+            s.setStatusMessage("Your coding exam has been submitted.");
+            sessionRepository.save(s);
+        }
 
         try {
             emailService.sendExamScoreEmail(
-                    submission.getStudent().getEmail(),
-                    submission.getStudent().getName(),
-                    submission.getExam().getTitle(),
+                    targetSub.getStudent().getEmail(),
+                    targetSub.getStudent().getName(),
+                    targetSub.getExam().getTitle(),
                     "CODING",
-                    submission.getScore() != null ? submission.getScore() : 0,
-                    submission.getExam().getTotalMarks(),
-                    submission.getExam().getCoordinatorName()
+                    targetSub.getScore() != null ? targetSub.getScore() : 0,
+                    targetSub.getExam().getTotalMarks(),
+                    targetSub.getExam().getCoordinatorName()
             );
         } catch (Exception ignored) {}
     }
@@ -157,34 +202,47 @@ public class ExamSubmissionService {
     }
 
     public int forceSubmit(ExamSessionEntity session, String message) {
-        if (submissionRepository.existsByExam_IdAndStudent_Id(
-                session.getExam().getId(), session.getStudent().getId())) {
-            session.setStatus(ExamSessionEntity.Status.SUBMITTED);
-            session.setStatusMessage(message);
-            sessionRepository.save(session);
-            return session.getCurrentScore();
-        }
+        return forceSubmit(session, message, ExamSessionEntity.Status.SUBMITTED);
+    }
 
-        ExamSubmissionEntity submission = new ExamSubmissionEntity();
-        submission.setExam(session.getExam());
-        submission.setStudent(session.getStudent());
+    public int forceSubmit(ExamSessionEntity session, String message, ExamSessionEntity.Status finalStatus) {
+        Long examId = session.getExam().getId();
+        Long studentId = session.getStudent().getId();
+
+        ExamSubmissionEntity submission = submissionRepository
+                .findByExam_IdAndStudent_Id(examId, studentId)
+                .orElseGet(() -> {
+                    ExamSubmissionEntity sub = new ExamSubmissionEntity();
+                    sub.setExam(session.getExam());
+                    sub.setStudent(session.getStudent());
+                    return sub;
+                });
         submission.setSubmittedAt(LocalDateTime.now());
 
         int score = session.getCurrentScore();
         if (session.getExam().getExamType() == ExamEntity.ExamType.MCQ) {
             Map<Long, String> answers = readSavedAnswers(session.getSavedAnswersJson());
-            score = 0;
-            for (Map.Entry<Long, String> answer : answers.entrySet()) {
-                QuestionEntity question = questionRepository.findById(answer.getKey()).orElse(null);
-                if (question != null && question.getExam().getId().equals(session.getExam().getId())) {
-                    AnswerEntity savedAnswer = new AnswerEntity();
-                    savedAnswer.setSubmission(submission);
-                    savedAnswer.setQuestion(question);
-                    savedAnswer.setSelectedOption(answer.getValue());
-                    submission.getAnswers().add(savedAnswer);
-                    if (question.getCorrectOption().equalsIgnoreCase(answer.getValue())) {
-                        score += question.getMarks();
+            if (!answers.isEmpty()) {
+                score = 0;
+                List<AnswerEntity> calculatedAnswers = new ArrayList<>();
+                for (Map.Entry<Long, String> answer : answers.entrySet()) {
+                    QuestionEntity question = questionRepository.findById(answer.getKey()).orElse(null);
+                    if (question != null && question.getExam().getId().equals(session.getExam().getId())) {
+                        AnswerEntity savedAnswer = new AnswerEntity();
+                        savedAnswer.setSubmission(submission);
+                        savedAnswer.setQuestion(question);
+                        savedAnswer.setSelectedOption(answer.getValue());
+                        calculatedAnswers.add(savedAnswer);
+                        if (question.getCorrectOption().equalsIgnoreCase(answer.getValue())) {
+                            score += question.getMarks();
+                        }
                     }
+                }
+                if (submission.getAnswers() != null) {
+                    submission.getAnswers().clear();
+                    submission.getAnswers().addAll(calculatedAnswers);
+                } else {
+                    submission.setAnswers(calculatedAnswers);
                 }
             }
         }
@@ -192,8 +250,9 @@ public class ExamSubmissionService {
         submission.setScore(score);
         submissionRepository.save(submission);
         session.setCurrentScore(score);
-        session.setStatus(ExamSessionEntity.Status.SUBMITTED);
+        session.setStatus(finalStatus != null ? finalStatus : ExamSessionEntity.Status.SUBMITTED);
         session.setStatusMessage(message);
+        session.setActiveTabToken(null);
         sessionRepository.save(session);
 
         try {

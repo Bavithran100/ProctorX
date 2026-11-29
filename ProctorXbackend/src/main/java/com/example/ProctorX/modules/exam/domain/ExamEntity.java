@@ -58,6 +58,12 @@ public class ExamEntity {
     @Column(nullable = true)
     private String createdBy;
 
+    @Column(nullable = true)
+    private Long coordinatorId;
+
+    @Column(nullable = true)
+    private Long organizationId;
+
     @OneToOne(mappedBy = "exam", cascade = CascadeType.ALL)
     @JsonManagedReference("exam-instruction")
     private ExamInstructionEntity instruction;

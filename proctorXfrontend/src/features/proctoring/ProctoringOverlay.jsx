@@ -7,7 +7,19 @@ import useFaceVerifier from "./useFaceVerifier";
 import { COCO_CELL_PHONE, COCO_PERSON } from "./yoloUtils";
 import "./proctoring.css";
 
-export default function ProctoringOverlay({ examId, onTerminate, onViolation }) {
+const isAdaptiveExamId = (id) => String(id ?? "").startsWith("adaptive_");
+
+export default function ProctoringOverlay({
+  examId,
+  onTerminate,
+  onViolation,
+  paused = false,
+  isVirtual = false,
+  initialStrikes = 0,
+  tabToken = null,
+  getLatestSubmissionData = null,
+  onStrikeUpdate = null
+}) {
   const navigate = useNavigate();
   const auth = useSelector((state) => state.auth);
   const videoRef = useRef(null);
@@ -28,22 +40,64 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
   onViolationRef.current = onViolation;
   const onTerminateRef = useRef(onTerminate);
   onTerminateRef.current = onTerminate;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const isVirtualRef = useRef(isVirtual);
+  isVirtualRef.current = isVirtual;
+  const tabTokenRef = useRef(tabToken);
+  tabTokenRef.current = tabToken;
+  const getLatestSubmissionDataRef = useRef(getLatestSubmissionData);
+  getLatestSubmissionDataRef.current = getLatestSubmissionData;
+  const onStrikeUpdateRef = useRef(onStrikeUpdate);
+  onStrikeUpdateRef.current = onStrikeUpdate;
+  const lastLeaveStrikeAtRef = useRef(0);
+  const recoveringCameraRef = useRef(false);
+  const tabAwayRef = useRef(false);
+  const fsAwayRef = useRef(false);
 
   const [status, setStatus] = useState("Initializing camera stream...");
 
-  // Duplicate tab detection & lock
+  // Duplicate tab detection & lock - uses sessionStorage to survive page reloads in the same tab
   const [duplicateTabDetected, setDuplicateTabDetected] = useState(false);
   const duplicateTabDetectedRef = useRef(false);
-  const tabIdRef = useRef(`tab_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`);
+  const getTabId = () => {
+    try {
+      const stored = sessionStorage.getItem(`proctorx_tab_id_${examId}`);
+      if (stored) return stored;
+      const created = `tab_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      sessionStorage.setItem(`proctorx_tab_id_${examId}`, created);
+      return created;
+    } catch {
+      return `tab_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    }
+  };
+  const tabIdRef = useRef(getTabId());
 
-  // Persistent strike count
+  // Persistent strike count (Adaptive uses localStorage; Live exams sync with server)
   const [totalStrikes, setTotalStrikes] = useState(() => {
+    if (!isAdaptiveExamId(examId)) {
+      return Number(initialStrikes || 0);
+    }
     try {
       return parseInt(localStorage.getItem(`proctorx_strikes_${examId}`) || "0", 10);
     } catch {
       return 0;
     }
   });
+
+  useEffect(() => {
+    if (!isAdaptiveExamId(examId) && !isVirtual && typeof initialStrikes === "number") {
+      setTotalStrikes((prev) => Math.max(prev, initialStrikes));
+    }
+  }, [examId, isVirtual, initialStrikes]);
+
+  const [isTerminated, setIsTerminated] = useState(false);
+  const isTerminatedRef = useRef(false);
+  const consecutiveNormalPeopleRef = useRef(0);
+  const consecutiveMatchesRef = useRef(0);
+  const yoloTimerRef = useRef(null);
+  const faceTimerRef = useRef(null);
+  const fsPollerRef = useRef(null);
 
   // Violation & Countdown States
   const [fullscreenViolation, setFullscreenViolation] = useState(false);
@@ -130,12 +184,16 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
 
   // Stable logEvent function using refs
   const logEvent = useCallback((event, count = 1) => {
-    if (onViolationRef.current) onViolationRef.current(event, count);
-    const currentId = examIdRef.current;
-    if (currentId && !currentId.startsWith("adaptive_")) {
-      Client.post(`/student/exams/${currentId}/malpractice`, null, {
-        params: { event, count }
-      }).catch(() => {});
+    try {
+      if (onViolationRef.current) onViolationRef.current(event, count);
+      const currentId = examIdRef.current;
+      if (currentId != null && !isAdaptiveExamId(currentId) && !isVirtualRef.current) {
+        Client.post(`/student/exams/${currentId}/malpractice`, null, {
+          params: { event, count }
+        }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn("logEvent notice:", err);
     }
   }, []);
 
@@ -143,68 +201,182 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
 
   const getStrikesKey = useCallback(() => `proctorx_strikes_${examIdRef.current || "current"}`, []);
 
-  // Stable terminateExam function using refs
-  const terminateExam = useCallback((reason) => {
-    if (duplicateTabDetectedRef.current || terminatedRef.current) return;
-    terminatedRef.current = true;
+  // Stop all camera media tracks thoroughly
+  const stopAllMediaTracks = useCallback(() => {
+    try {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => {
+          track.stop();
+          track.enabled = false;
+        });
+        streamRef.current = null;
+      }
+      if (videoRef.current) {
+        if (videoRef.current.srcObject) {
+          const s = videoRef.current.srcObject;
+          if (s.getTracks) {
+            s.getTracks().forEach((t) => {
+              t.stop();
+              t.enabled = false;
+            });
+          }
+          videoRef.current.srcObject = null;
+        }
+      }
+    } catch (e) {
+      console.warn("Track stop error:", e);
+    }
+  }, []);
 
-    // Stop media tracks
-    streamRef.current?.getTracks().forEach((track) => track.stop());
+  // Stable terminateExam function using refs
+  const terminateExam = useCallback(async (reason, preTerminatedData = null) => {
+    if (terminatedRef.current || isTerminatedRef.current) return;
+    terminatedRef.current = true;
+    isTerminatedRef.current = true;
+    setIsTerminated(true);
+
+    // Stop media tracks immediately
+    stopAllMediaTracks();
+
+    // Clear all recurring timers immediately
+    if (yoloTimerRef.current) clearTimeout(yoloTimerRef.current);
+    if (faceTimerRef.current) clearTimeout(faceTimerRef.current);
+    if (fsPollerRef.current) clearInterval(fsPollerRef.current);
+
+    fullscreenDeadlineRef.current = null;
+    tabSwitchDeadlineRef.current = null;
+    multiplePersonDeadlineRef.current = null;
+    phoneDeadlineRef.current = null;
+    noPersonDeadlineRef.current = null;
+    faceMismatchDeadlineRef.current = null;
 
     const currentId = examIdRef.current;
-    if (currentId) {
+    const adaptiveMode = isAdaptiveExamId(currentId);
+
+    if (currentId != null) {
       try {
-        localStorage.setItem(`proctorx_exam_finalized_${currentId}`, "FINALIZED");
+        if (adaptiveMode) {
+          localStorage.setItem(`proctorx_exam_finalized_${currentId}`, "FINALIZED");
+        }
         localStorage.removeItem(`proctorx_active_tab_${currentId}`);
       } catch {}
     }
 
-    if (currentId && !currentId.startsWith("adaptive_")) {
-      Client.post(`/student/exams/${currentId}/halt`, null, {
-        params: { reason }
-      }).catch(() => {});
+    let serverTerminationData = preTerminatedData;
+    if (!serverTerminationData && currentId != null && !adaptiveMode && !isVirtualRef.current) {
+      try {
+        const latestPayload = getLatestSubmissionDataRef.current ? getLatestSubmissionDataRef.current() : {};
+        const headers = tabTokenRef.current ? { "X-Exam-Tab-Token": tabTokenRef.current } : {};
+        const res = await Client.post(
+          `/student/exams/${currentId}/halt`,
+          { reason, ...(latestPayload || {}) },
+          { params: { reason }, headers }
+        );
+        serverTerminationData = res.data;
+      } catch (err) {
+        console.warn("Halt request notice:", err);
+      }
     }
 
     if (onTerminateRef.current) {
-      onTerminateRef.current(reason);
+      onTerminateRef.current(reason, serverTerminationData);
     } else {
-      navigate(currentId?.startsWith("adaptive_") ? "/adaptive-coach" : "/dashboard");
+      navigate(adaptiveMode ? "/adaptive-coach" : "/results");
     }
-  }, [navigate]);
+  }, [navigate, stopAllMediaTracks]);
 
-  // Persistent 3-strike handler (strikes survive page reload)
-  const recordStrike = useCallback((eventType) => {
-    if (duplicateTabDetectedRef.current || terminatedRef.current) return;
-    let current = 0;
-    try {
-      current = parseInt(localStorage.getItem(getStrikesKey()) || "0", 10);
-    } catch {}
-    const nextStrikes = current + 1;
-    try {
-      localStorage.setItem(getStrikesKey(), String(nextStrikes));
-    } catch {}
-    setTotalStrikes(nextStrikes);
-    logEvent(eventType, nextStrikes);
+  // Persistent 3-strike handler (Adaptive uses localStorage; Live exams persist atomically on backend)
+  const recordStrike = useCallback(async (eventType) => {
+    if (terminatedRef.current || isTerminatedRef.current || pausedRef.current) return;
 
-    if (nextStrikes >= 3) {
-      terminateExam(`Exam Terminated: Security violations limit reached (3 strikes recorded for ${eventType.replace(/_/g, " ")}).`);
+    const currentId = examIdRef.current;
+    const adaptiveMode = isAdaptiveExamId(currentId);
+
+    if (adaptiveMode) {
+      let current = 0;
+      try {
+        current = parseInt(localStorage.getItem(getStrikesKey()) || "0", 10);
+      } catch {}
+      const nextStrikes = current + 1;
+      try {
+        localStorage.setItem(getStrikesKey(), String(nextStrikes));
+      } catch {}
+      setTotalStrikes(nextStrikes);
+      logEvent(eventType, nextStrikes);
+
+      if (nextStrikes >= 3) {
+        terminateExam(`Exam Terminated: Security violations limit reached (3 strikes recorded for ${eventType.replace(/_/g, " ")}).`);
+      }
+      return;
     }
-  }, [getStrikesKey, logEvent, terminateExam]);
+
+    if (isVirtualRef.current || currentId == null) {
+      setTotalStrikes((prev) => {
+        const next = prev + 1;
+        if (onStrikeUpdateRef.current) onStrikeUpdateRef.current(next);
+        if (next >= 3) {
+          terminateExam(`Virtual Contest Concluded: Security violations limit reached (3 strikes recorded for ${eventType.replace(/_/g, " ")}).`);
+        }
+        return next;
+      });
+      return;
+    }
+
+    const reasonText = `Exam Terminated & Auto-Submitted: Security violations limit reached (3 strikes recorded for ${eventType.replace(/_/g, " ")}).`;
+
+    setTotalStrikes((prev) => {
+      const optimistic = Math.min(3, prev + 1);
+      if (onStrikeUpdateRef.current) onStrikeUpdateRef.current(optimistic);
+      return optimistic;
+    });
+
+    try {
+      const latestPayload = getLatestSubmissionDataRef.current ? getLatestSubmissionDataRef.current() : {};
+      const headers = tabTokenRef.current ? { "X-Exam-Tab-Token": tabTokenRef.current } : {};
+      const res = await Client.post(
+        `/student/exams/${currentId}/strike`,
+        {
+          event: eventType,
+          reason: reasonText,
+          ...(latestPayload || {})
+        },
+        { headers }
+      );
+      const data = res.data || {};
+      if (typeof data.strikeCount === "number") {
+        setTotalStrikes(data.strikeCount);
+        if (onStrikeUpdateRef.current) onStrikeUpdateRef.current(data.strikeCount);
+      }
+      if (data.terminated) {
+        terminateExam(data.reason || reasonText, data);
+      }
+    } catch (err) {
+      if (err?.response?.data === "SESSION_ACTIVE_IN_OTHER_TAB") {
+        duplicateTabDetectedRef.current = true;
+        setDuplicateTabDetected(true);
+        stopAllMediaTracks();
+      } else {
+        console.warn("Server strike record notice:", err);
+      }
+    }
+  }, [getStrikesKey, logEvent, stopAllMediaTracks, terminateExam]);
 
   // Multi-Tab Single-Session Lock via LocalStorage Heartbeat & BroadcastChannel
   useEffect(() => {
     const currentExamId = examIdRef.current;
     if (!currentExamId || typeof window === "undefined") return;
 
-    // 1. Check if exam is already finalized / terminated
-    try {
-      const finalized = localStorage.getItem(`proctorx_exam_finalized_${currentExamId}`);
-      if (finalized) {
-        duplicateTabDetectedRef.current = true;
-        setDuplicateTabDetected(true);
-        return;
-      }
-    } catch {}
+    // 1. Check if adaptive exam is already finalized / terminated
+    if (isAdaptiveExamId(currentExamId)) {
+      try {
+        const finalized = localStorage.getItem(`proctorx_exam_finalized_${currentExamId}`);
+        if (finalized) {
+          duplicateTabDetectedRef.current = true;
+          setDuplicateTabDetected(true);
+          return;
+        }
+      } catch {}
+    }
 
     // 2. Check active tab heartbeat in localStorage
     const lockKey = `proctorx_active_tab_${currentExamId}`;
@@ -277,12 +449,16 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
 
   const fullscreenDeadlineRef = useRef(null);
   const tabSwitchDeadlineRef = useRef(null);
+  const multiplePersonDeadlineRef = useRef(null);
+  const phoneDeadlineRef = useRef(null);
+  const noPersonDeadlineRef = useRef(null);
+  const faceMismatchDeadlineRef = useRef(null);
 
   // 1. Fullscreen Violation Countdown (60s) - Wall-clock based
   useEffect(() => {
-    if (!fullscreenViolation) {
+    if (!fullscreenViolation || paused) {
       fullscreenDeadlineRef.current = null;
-      setFullscreenSecondsLeft(60);
+      if (!fullscreenViolation) setFullscreenSecondsLeft(60);
       return;
     }
 
@@ -290,25 +466,25 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       fullscreenDeadlineRef.current = Date.now() + 60000;
     }
 
-    const checkCountdown = () => {
-      if (!fullscreenDeadlineRef.current) return;
+    const interval = setInterval(() => {
+      if (!fullscreenDeadlineRef.current || pausedRef.current) return;
       const left = Math.max(0, Math.ceil((fullscreenDeadlineRef.current - Date.now()) / 1000));
       setFullscreenSecondsLeft(left);
       if (left <= 0) {
+        fullscreenDeadlineRef.current = null;
+        clearInterval(interval);
         terminateExam("Exam Terminated: Fullscreen mode was not re-entered within 60 seconds.");
       }
-    };
+    }, 500);
 
-    checkCountdown();
-    const interval = setInterval(checkCountdown, 500);
     return () => clearInterval(interval);
-  }, [fullscreenViolation, terminateExam]);
+  }, [fullscreenViolation, paused, terminateExam]);
 
   // 2. Tab Switch / Window Blur Countdown (30s) - Wall-clock based
   useEffect(() => {
-    if (!tabSwitchViolation) {
+    if (!tabSwitchViolation || paused) {
       tabSwitchDeadlineRef.current = null;
-      setTabSwitchSecondsLeft(30);
+      if (!tabSwitchViolation) setTabSwitchSecondsLeft(30);
       return;
     }
 
@@ -316,110 +492,134 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       tabSwitchDeadlineRef.current = Date.now() + 30000;
     }
 
-    const checkCountdown = () => {
-      if (!tabSwitchDeadlineRef.current) return;
+    const interval = setInterval(() => {
+      if (!tabSwitchDeadlineRef.current || pausedRef.current) return;
       const left = Math.max(0, Math.ceil((tabSwitchDeadlineRef.current - Date.now()) / 1000));
       setTabSwitchSecondsLeft(left);
       if (left <= 0) {
+        tabSwitchDeadlineRef.current = null;
+        clearInterval(interval);
         terminateExam("Exam Terminated: Tab switch / browser window defocus active for over 30 seconds.");
       }
-    };
+    }, 500);
 
-    checkCountdown();
-    const interval = setInterval(checkCountdown, 500);
     return () => clearInterval(interval);
-  }, [tabSwitchViolation, terminateExam]);
+  }, [tabSwitchViolation, paused, terminateExam]);
 
-  // 3. Multi-Person Detected Countdown (15s)
+  // 3. Multi-Person Detected Countdown (15s) - Wall-clock based
   useEffect(() => {
-    if (!multiplePersonViolation) {
-      setMultiplePersonSecondsLeft(15);
+    if (!multiplePersonViolation || paused) {
+      multiplePersonDeadlineRef.current = null;
+      if (!multiplePersonViolation) setMultiplePersonSecondsLeft(15);
       return;
     }
-    setMultiplePersonSecondsLeft(15);
-    const interval = setInterval(() => {
-      setMultiplePersonSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          logEvent("MULTIPLE_PERSON", 15);
-          terminateExam("Exam Terminated: Multiple people detected in front of the webcam for over 15 seconds. Unauthorized collaboration violation.");
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [multiplePersonViolation, logEvent, terminateExam]);
 
-  // 4. Mobile Phone Detected Countdown (10s)
+    if (!multiplePersonDeadlineRef.current) {
+      multiplePersonDeadlineRef.current = Date.now() + 15000;
+    }
+
+    const interval = setInterval(() => {
+      if (!multiplePersonDeadlineRef.current || pausedRef.current) return;
+      const left = Math.max(0, Math.ceil((multiplePersonDeadlineRef.current - Date.now()) / 1000));
+      setMultiplePersonSecondsLeft(left);
+      if (left <= 0) {
+        multiplePersonDeadlineRef.current = null;
+        clearInterval(interval);
+        logEvent("MULTIPLE_PERSON", 15);
+        terminateExam("Exam Terminated: Multiple people detected in front of the webcam for over 15 seconds. Unauthorized collaboration violation.");
+      }
+    }, 500);
+
+    return () => clearInterval(interval);
+  }, [multiplePersonViolation, paused, logEvent, terminateExam]);
+
+  // 4. Mobile Phone Detected Countdown (10s) - Wall-clock based
   useEffect(() => {
-    if (!phoneViolation) {
-      setPhoneSecondsLeft(10);
+    if (!phoneViolation || paused) {
+      phoneDeadlineRef.current = null;
+      if (!phoneViolation) setPhoneSecondsLeft(10);
       return;
     }
-    setPhoneSecondsLeft(10);
-    const interval = setInterval(() => {
-      setPhoneSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          logEvent("MOBILE_PHONE", 10);
-          terminateExam("Exam Terminated: Mobile phone detected in camera view for over 10 seconds. Electronic device prohibited.");
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [phoneViolation, logEvent, terminateExam]);
 
-  // 5. No Person Detected Countdown (60s)
+    if (!phoneDeadlineRef.current) {
+      phoneDeadlineRef.current = Date.now() + 10000;
+    }
+
+    const interval = setInterval(() => {
+      if (!phoneDeadlineRef.current || pausedRef.current) return;
+      const left = Math.max(0, Math.ceil((phoneDeadlineRef.current - Date.now()) / 1000));
+      setPhoneSecondsLeft(left);
+      if (left <= 0) {
+        phoneDeadlineRef.current = null;
+        clearInterval(interval);
+        logEvent("MOBILE_PHONE", 10);
+        terminateExam("Exam Terminated: Mobile phone detected in camera view for over 10 seconds. Electronic device prohibited.");
+      }
+    }, 500);
+
+    return () => clearInterval(interval);
+  }, [phoneViolation, paused, logEvent, terminateExam]);
+
+  // 5. No Person Detected Countdown (60s) - Wall-clock based
   useEffect(() => {
-    if (!noPersonViolation) {
-      setNoPersonSecondsLeft(60);
+    if (!noPersonViolation || paused) {
+      noPersonDeadlineRef.current = null;
+      if (!noPersonViolation) setNoPersonSecondsLeft(60);
       return;
     }
-    setNoPersonSecondsLeft(60);
-    const interval = setInterval(() => {
-      setNoPersonSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          logEvent("NO_PERSON", 60);
-          terminateExam("Exam Terminated: No candidate was detected in front of the webcam for over 1 minute.");
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [noPersonViolation, logEvent, terminateExam]);
 
-  // 6. Face Mismatch / Unrecognized Countdown (15s)
+    if (!noPersonDeadlineRef.current) {
+      noPersonDeadlineRef.current = Date.now() + 60000;
+    }
+
+    const interval = setInterval(() => {
+      if (!noPersonDeadlineRef.current || pausedRef.current) return;
+      const left = Math.max(0, Math.ceil((noPersonDeadlineRef.current - Date.now()) / 1000));
+      setNoPersonSecondsLeft(left);
+      if (left <= 0) {
+        noPersonDeadlineRef.current = null;
+        clearInterval(interval);
+        logEvent("NO_PERSON", 60);
+        terminateExam("Exam Terminated: No candidate was detected in front of the webcam for over 1 minute.");
+      }
+    }, 500);
+
+    return () => clearInterval(interval);
+  }, [noPersonViolation, paused, logEvent, terminateExam]);
+
+  // 6. Face Mismatch / Unrecognized Countdown (15s) - Wall-clock based
   useEffect(() => {
-    if (!faceMismatchViolation) {
-      setFaceMismatchSecondsLeft(15);
+    if (!faceMismatchViolation || paused) {
+      faceMismatchDeadlineRef.current = null;
+      if (!faceMismatchViolation) setFaceMismatchSecondsLeft(15);
       return;
     }
-    setFaceMismatchSecondsLeft(15);
+
+    if (!faceMismatchDeadlineRef.current) {
+      faceMismatchDeadlineRef.current = Date.now() + 15000;
+    }
+
     const interval = setInterval(() => {
-      setFaceMismatchSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          faceMismatchCount.current += 1;
-          logEvent("FACE_MISMATCH", faceMismatchCount.current);
-          terminateExam("Exam Terminated: Continuous face biometric mismatch or unrecognized face detected for over 15 seconds. Proxy candidate identified.");
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      if (!faceMismatchDeadlineRef.current || pausedRef.current) return;
+      const left = Math.max(0, Math.ceil((faceMismatchDeadlineRef.current - Date.now()) / 1000));
+      setFaceMismatchSecondsLeft(left);
+      if (left <= 0) {
+        faceMismatchDeadlineRef.current = null;
+        clearInterval(interval);
+        faceMismatchCount.current += 1;
+        logEvent("FACE_MISMATCH", faceMismatchCount.current);
+        terminateExam("Exam Terminated: Continuous face biometric mismatch or unrecognized face detected for over 15 seconds. Proxy candidate identified.");
+      }
+    }, 500);
+
     return () => clearInterval(interval);
-  }, [faceMismatchViolation, logEvent, terminateExam]);
+  }, [faceMismatchViolation, paused, logEvent, terminateExam]);
 
   // Pre-load Authoritative Biometric Identity Reference for this exam session
   useEffect(() => {
     async function loadBiometricRef() {
       const currentExamId = examIdRef.current;
-      if (currentExamId && !currentExamId.startsWith("adaptive_")) {
+      if (currentExamId != null && !isAdaptiveExamId(currentExamId)) {
         try {
           const res = await Client.get(`/student/exams/${currentExamId}/biometric-reference`);
           if (res.data?.faceEmbedding) {
@@ -452,112 +652,209 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
     loadBiometricRef();
   }, [examId, auth]);
 
+  const detectRef = useRef(detect);
+  detectRef.current = detect;
+  const loadModelRef = useRef(loadModel);
+  loadModelRef.current = loadModel;
+  const verifyLiveFaceRef = useRef(verifyLiveFace);
+  verifyLiveFaceRef.current = verifyLiveFace;
+  const getEnrolledEmbeddingRef = useRef(getEnrolledEmbedding);
+  getEnrolledEmbeddingRef.current = getEnrolledEmbedding;
+  const authRef = useRef(auth);
+  authRef.current = auth;
+  const logEventRef = useRef(logEvent);
+  logEventRef.current = logEvent;
+  const terminateExamRef = useRef(terminateExam);
+  terminateExamRef.current = terminateExam;
+  const recordStrikeRef = useRef(recordStrike);
+  recordStrikeRef.current = recordStrike;
+
   // Camera, YOLO & Biometric Face Inference Loop (Runs ONCE on mount)
   useEffect(() => {
     let cancelled = false;
-    let yoloTimer;
-    let faceTimer;
+
+    async function attachStreamWithWatchdog() {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 } },
+        audio: false
+      });
+      if (cancelled || isTerminatedRef.current || terminatedRef.current) {
+        stream.getTracks().forEach((track) => {
+          track.stop();
+          track.enabled = false;
+        });
+        return null;
+      }
+      streamRef.current = stream;
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          if (!cancelled && !isTerminatedRef.current && !terminatedRef.current) {
+            recoverCameraStream();
+          }
+        };
+      });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      return stream;
+    }
+
+    async function recoverCameraStream() {
+      if (recoveringCameraRef.current || cancelled || isTerminatedRef.current || terminatedRef.current) return;
+      recoveringCameraRef.current = true;
+      try {
+        stopAllMediaTracks();
+        const recovered = await attachStreamWithWatchdog();
+        if (recovered) {
+          setStatus("AI Proctor Active · Recovered");
+        }
+      } catch (err) {
+        console.warn("Camera recovery notice:", err);
+      } finally {
+        recoveringCameraRef.current = false;
+      }
+    }
+
+    async function ensureVideoAlive() {
+      if (cancelled || isTerminatedRef.current || terminatedRef.current) return false;
+      const tracks = streamRef.current ? streamRef.current.getVideoTracks() : [];
+      const hasLiveTrack = tracks.some((t) => t.readyState === "live" && t.enabled);
+      if (!hasLiveTrack) {
+        await recoverCameraStream();
+        return false;
+      }
+      if (videoRef.current && videoRef.current.paused) {
+        await videoRef.current.play().catch(() => {});
+      }
+      return Boolean(videoRef.current && videoRef.current.readyState >= 2);
+    }
 
     async function startCameraAndModel() {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 } },
-          audio: false
-        });
-        if (cancelled) {
-          stream.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
+        if (isTerminatedRef.current || terminatedRef.current) return;
+        const stream = await attachStreamWithWatchdog();
+        if (!stream) return;
 
-        const modelReady = await loadModel();
-        if (!modelReady || cancelled) return;
+        const modelReady = await loadModelRef.current();
+        if (!modelReady || cancelled || isTerminatedRef.current || terminatedRef.current) return;
         setStatus("AI Proctor Active · Verified");
         setYoloTelemetry({ message: "● 1 Candidate Active", isWarning: false });
 
         // 1. YOLO Object Inference Loop (~every 1.8s)
         const processYoloFrame = async () => {
-          if (cancelled || terminatedRef.current) return;
+          if (cancelled || terminatedRef.current || isTerminatedRef.current) return;
           try {
-            const detections = await detect(videoRef.current);
-            const people = detections.filter((item) => item.classId === COCO_PERSON).length;
-            const hasPhone = detections.some((item) => item.classId === COCO_CELL_PHONE);
-
-            if (people === 0) {
-              noPersonCount.current += 1;
-              noPersonViolationRef.current = true;
-              setNoPersonViolation(true);
-              multiplePersonViolationRef.current = false;
-              setMultiplePersonViolation(false);
-              phoneViolationRef.current = false;
-              setPhoneViolation(false);
-              setYoloTelemetry({ message: "⚠️ No person in frame", isWarning: true });
-              if (noPersonCount.current % 5 === 0) {
-                logEvent("NO_PERSON", noPersonCount.current);
-              }
-            } else if (people > 1) {
-              noPersonCount.current = 0;
-              noPersonViolationRef.current = false;
-              setNoPersonViolation(false);
-              multiplePersonCount.current += 1;
-              multiplePersonViolationRef.current = true;
-              setMultiplePersonViolation(true);
-              phoneViolationRef.current = hasPhone;
-              setPhoneViolation(hasPhone);
-              setYoloTelemetry({ message: `⚠️ ${people} People Detected`, isWarning: true });
-              if (multiplePersonCount.current % 3 === 0) {
-                logEvent("MULTIPLE_PERSON", multiplePersonCount.current);
-              }
+            await ensureVideoAlive();
+            if (pausedRef.current) {
+              setYoloTelemetry({ message: "⏸️ Paused by Coordinator", isWarning: false });
             } else {
-              // Exactly 1 candidate
-              noPersonCount.current = 0;
-              noPersonViolationRef.current = false;
-              setNoPersonViolation(false);
-              multiplePersonCount.current = 0;
-              multiplePersonViolationRef.current = false;
-              setMultiplePersonViolation(false);
+              const detections = await detectRef.current(videoRef.current);
+              const people = detections.filter((item) => item.classId === COCO_PERSON).length;
+              const hasPhone = detections.some((item) => item.classId === COCO_CELL_PHONE);
+              const adaptiveMode = isAdaptiveExamId(examIdRef.current);
 
-              if (hasPhone) {
-                phoneCount.current += 1;
-                phoneViolationRef.current = true;
-                setPhoneViolation(true);
-                setYoloTelemetry({ message: "⚠️ Mobile phone detected", isWarning: true });
-                if (phoneCount.current % 3 === 0) {
-                  logEvent("MOBILE_PHONE", phoneCount.current);
+              if (people === 0) {
+                consecutiveNormalPeopleRef.current = 0;
+                if (multiplePersonViolationRef.current) {
+                  multiplePersonViolationRef.current = false;
+                  setMultiplePersonViolation(false);
+                  multiplePersonDeadlineRef.current = null;
+                  if (adaptiveMode) recordStrikeRef.current("MULTIPLE_PERSON");
+                }
+                if (phoneViolationRef.current) {
+                  phoneViolationRef.current = false;
+                  setPhoneViolation(false);
+                  phoneDeadlineRef.current = null;
+                  if (adaptiveMode) recordStrikeRef.current("MOBILE_PHONE");
+                }
+                noPersonCount.current += 1;
+                noPersonViolationRef.current = true;
+                setNoPersonViolation(true);
+                setYoloTelemetry({ message: "⚠️ No person in frame", isWarning: true });
+                if (noPersonCount.current % 5 === 0) {
+                  logEventRef.current("NO_PERSON", noPersonCount.current);
+                }
+              } else if (people > 1) {
+                consecutiveNormalPeopleRef.current = 0;
+                if (noPersonViolationRef.current) {
+                  noPersonViolationRef.current = false;
+                  setNoPersonViolation(false);
+                  noPersonDeadlineRef.current = null;
+                  if (adaptiveMode) recordStrikeRef.current("NO_PERSON");
+                }
+                multiplePersonCount.current += 1;
+                multiplePersonViolationRef.current = true;
+                setMultiplePersonViolation(true);
+                phoneViolationRef.current = hasPhone;
+                setPhoneViolation(hasPhone);
+                setYoloTelemetry({ message: `⚠️ ${people} People Detected`, isWarning: true });
+                if (multiplePersonCount.current % 3 === 0) {
+                  logEventRef.current("MULTIPLE_PERSON", multiplePersonCount.current);
                 }
               } else {
-                phoneCount.current = 0;
-                phoneViolationRef.current = false;
-                setPhoneViolation(false);
-                setYoloTelemetry({ message: "● 1 Candidate Active", isWarning: false });
+                // Exactly 1 candidate
+                consecutiveNormalPeopleRef.current += 1;
+                if (consecutiveNormalPeopleRef.current >= 2) {
+                  if (noPersonViolationRef.current) {
+                    noPersonViolationRef.current = false;
+                    setNoPersonViolation(false);
+                    noPersonDeadlineRef.current = null;
+                    if (adaptiveMode) recordStrikeRef.current("NO_PERSON");
+                  }
+                  if (multiplePersonViolationRef.current) {
+                    multiplePersonViolationRef.current = false;
+                    setMultiplePersonViolation(false);
+                    multiplePersonDeadlineRef.current = null;
+                    if (adaptiveMode) recordStrikeRef.current("MULTIPLE_PERSON");
+                  }
+                  noPersonCount.current = 0;
+                  multiplePersonCount.current = 0;
+                }
+
+                if (hasPhone) {
+                  phoneCount.current += 1;
+                  phoneViolationRef.current = true;
+                  setPhoneViolation(true);
+                  setYoloTelemetry({ message: "⚠️ Mobile phone detected", isWarning: true });
+                  if (phoneCount.current % 3 === 0) {
+                    logEventRef.current("MOBILE_PHONE", phoneCount.current);
+                  }
+                } else {
+                  if (phoneViolationRef.current && consecutiveNormalPeopleRef.current >= 2) {
+                    phoneViolationRef.current = false;
+                    setPhoneViolation(false);
+                    phoneDeadlineRef.current = null;
+                    if (adaptiveMode) recordStrikeRef.current("MOBILE_PHONE");
+                    phoneCount.current = 0;
+                  }
+                  setYoloTelemetry({ message: "● 1 Candidate Active", isWarning: false });
+                }
               }
             }
           } catch {
             setYoloTelemetry({ message: "Retrying YOLO scan...", isWarning: false });
           }
 
-          if (!cancelled && !terminatedRef.current) {
-            yoloTimer = setTimeout(processYoloFrame, 1800);
+          if (!cancelled && !terminatedRef.current && !isTerminatedRef.current) {
+            yoloTimerRef.current = setTimeout(processYoloFrame, 1800);
           }
         };
 
         // 2. Biometric Face Verification Loop (Sampling every ~2.0s)
         const processFaceVerification = async () => {
-          if (cancelled || terminatedRef.current) return;
+          if (cancelled || terminatedRef.current || isTerminatedRef.current) return;
           try {
-            if (videoRef.current && !noPersonViolationRef.current) {
+            if (!pausedRef.current && videoRef.current && !noPersonViolationRef.current) {
               const currentId = examIdRef.current;
+              const adaptiveMode = isAdaptiveExamId(currentId);
               let refEmbedding = authoritativeEmbeddingRef.current;
-              if (!refEmbedding && typeof getEnrolledEmbedding === "function") {
-                refEmbedding = getEnrolledEmbedding(currentId);
+              if (!refEmbedding && typeof getEnrolledEmbeddingRef.current === "function") {
+                refEmbedding = getEnrolledEmbeddingRef.current(currentId);
               }
-              if (!refEmbedding && auth?.faceEmbedding) {
+              if (!refEmbedding && authRef.current?.faceEmbedding) {
                 try {
-                  refEmbedding = typeof auth.faceEmbedding === "string" ? JSON.parse(auth.faceEmbedding) : auth.faceEmbedding;
+                  refEmbedding = typeof authRef.current.faceEmbedding === "string" ? JSON.parse(authRef.current.faceEmbedding) : authRef.current.faceEmbedding;
                 } catch {}
               }
               if (!refEmbedding) {
@@ -567,7 +864,7 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
                 }
               }
 
-              const res = await verifyLiveFace(videoRef.current, refEmbedding, 0.363);
+              const res = await verifyLiveFaceRef.current(videoRef.current, refEmbedding, 0.363);
 
               if (res && res.confidencePercent !== undefined) {
                 biometricScoreRef.current = res.confidencePercent;
@@ -575,6 +872,7 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
               }
 
               if (res && res.isMatch === false) {
+                consecutiveMatchesRef.current = 0;
                 consecutiveMismatches.current += 1;
                 
                 let failLabel = "⚠️ Mismatch";
@@ -593,15 +891,19 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
                   isWarning: true
                 });
 
-                // Enforce 2 consecutive mismatches (~4-6s) before activating countdown banner
-                if (consecutiveMismatches.current >= 2) {
-                  faceMismatchViolationRef.current = true;
-                  setFaceMismatchViolation(true);
-                }
+                faceMismatchViolationRef.current = true;
+                setFaceMismatchViolation(true);
               } else if (res && res.isMatch === true) {
-                consecutiveMismatches.current = 0;
-                faceMismatchViolationRef.current = false;
-                setFaceMismatchViolation(false);
+                consecutiveMatchesRef.current += 1;
+                if (consecutiveMatchesRef.current >= 2) {
+                  if (faceMismatchViolationRef.current) {
+                    faceMismatchViolationRef.current = false;
+                    setFaceMismatchViolation(false);
+                    faceMismatchDeadlineRef.current = null;
+                    if (adaptiveMode) recordStrikeRef.current("FACE_MISMATCH");
+                  }
+                  consecutiveMismatches.current = 0;
+                }
                 setFaceTelemetry({
                   message: "● Verified",
                   score: res.confidencePercent ?? 95,
@@ -614,32 +916,40 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
             console.warn("Face verification sample notice:", faceErr);
           }
 
-          if (!cancelled && !terminatedRef.current) {
-            faceTimer = setTimeout(processFaceVerification, 2000);
+          if (!cancelled && !terminatedRef.current && !isTerminatedRef.current) {
+            faceTimerRef.current = setTimeout(processFaceVerification, 2000);
           }
         };
 
         processYoloFrame();
-        faceTimer = setTimeout(processFaceVerification, 2000);
+        faceTimerRef.current = setTimeout(processFaceVerification, 2000);
       } catch (err) {
         console.error("Camera access failed in exam", err);
         if (!sent.current.camera) {
           sent.current.camera = true;
-          logEvent("CAMERA_UNAVAILABLE");
+          logEventRef.current("CAMERA_UNAVAILABLE");
         }
         setStatus("Camera stream unavailable");
       }
     }
 
     const mountedAt = Date.now();
-    const tabAwayRef = { current: false };
-    const fsAwayRef = { current: false };
+
+    const triggerLiveLeaveStrike = (eventType) => {
+      const now = Date.now();
+      // Coalesce simultaneous blur + fullscreenchange from a single Alt+Tab into 1 strike
+      if (now - lastLeaveStrikeAtRef.current < 600) {
+        return;
+      }
+      lastLeaveStrikeAtRef.current = now;
+      recordStrikeRef.current(eventType);
+    };
 
     const checkFullscreenState = () => {
-      if (cancelled || duplicateTabDetectedRef.current) return;
+      if (cancelled || duplicateTabDetectedRef.current || terminatedRef.current || isTerminatedRef.current || pausedRef.current) return;
       if (Date.now() - mountedAt < 3000) return;
 
-      // Detect both DOM Fullscreen API and physical F11 window fullscreen
+      const adaptiveMode = isAdaptiveExamId(examIdRef.current);
       const isFs = Boolean(document.fullscreenElement) ||
         (window.innerHeight >= screen.height - 5 && window.innerWidth >= screen.width - 5);
 
@@ -647,14 +957,20 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
         if (!fsAwayRef.current) {
           fsAwayRef.current = true;
           setFullscreenViolation(true);
+          if (!adaptiveMode) {
+            fullscreenExitCount.current += 1;
+            triggerLiveLeaveStrike("FULLSCREEN_EXIT");
+          }
         }
       } else {
         if (fsAwayRef.current) {
           fsAwayRef.current = false;
           setFullscreenViolation(false);
           fullscreenDeadlineRef.current = null;
-          fullscreenExitCount.current += 1;
-          recordStrike("FULLSCREEN_EXIT");
+          if (adaptiveMode) {
+            fullscreenExitCount.current += 1;
+            recordStrikeRef.current("FULLSCREEN_EXIT");
+          }
         }
       }
     };
@@ -663,27 +979,34 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       checkFullscreenState();
     };
 
-    // Continuous 1-second poller so exits/returns are detected within 1000ms
-    const fsPoller = setInterval(checkFullscreenState, 1000);
+    fsPollerRef.current = setInterval(checkFullscreenState, 1000);
 
     const onWindowLeave = () => {
-      if (cancelled || duplicateTabDetectedRef.current) return;
+      if (cancelled || duplicateTabDetectedRef.current || terminatedRef.current || isTerminatedRef.current || pausedRef.current) return;
       if (Date.now() - mountedAt < 3000) return;
 
+      const adaptiveMode = isAdaptiveExamId(examIdRef.current);
       if (!tabAwayRef.current) {
         tabAwayRef.current = true;
         setTabSwitchViolation(true);
+        if (!adaptiveMode) {
+          tabSwitchCount.current += 1;
+          triggerLiveLeaveStrike("TAB_SWITCH");
+        }
       }
     };
 
     const onWindowReturn = () => {
-      if (cancelled || duplicateTabDetectedRef.current) return;
+      if (cancelled || duplicateTabDetectedRef.current || terminatedRef.current || isTerminatedRef.current) return;
+      const adaptiveMode = isAdaptiveExamId(examIdRef.current);
       if (tabAwayRef.current && !document.hidden) {
         tabAwayRef.current = false;
         setTabSwitchViolation(false);
         tabSwitchDeadlineRef.current = null;
-        tabSwitchCount.current += 1;
-        recordStrike("TAB_SWITCH");
+        if (adaptiveMode) {
+          tabSwitchCount.current += 1;
+          recordStrikeRef.current("TAB_SWITCH");
+        }
         checkFullscreenState();
       }
     };
@@ -713,17 +1036,17 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
 
     return () => {
       cancelled = true;
-      clearInterval(fsPoller);
-      clearTimeout(yoloTimer);
-      clearTimeout(faceTimer);
+      if (fsPollerRef.current) clearInterval(fsPollerRef.current);
+      if (yoloTimerRef.current) clearTimeout(yoloTimerRef.current);
+      if (faceTimerRef.current) clearTimeout(faceTimerRef.current);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("resize", checkFullscreenState);
-      streamRef.current?.getTracks().forEach((track) => track.stop());
+      stopAllMediaTracks();
     };
-  }, [loadModel, detect, verifyLiveFace, getEnrolledEmbedding, auth, logEvent, terminateExam, recordStrike]);
+  }, [stopAllMediaTracks]);
 
   async function handleReenterFullscreen() {
     try {
@@ -734,6 +1057,10 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       console.warn("Fullscreen request error:", err);
       alert("Could not restore fullscreen automatically. Please press F11 or allow fullscreen permissions.");
     }
+  }
+
+  if (isTerminated) {
+    return null;
   }
 
   return (
@@ -771,7 +1098,7 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       )}
 
       {/* 1. Combined Fullscreen & Tab Switch Violation */}
-      {fullscreenViolation && tabSwitchViolation && (
+      {!paused && fullscreenViolation && tabSwitchViolation && (
         <div className="proctor-warning-banner" style={{ background: "rgba(220, 38, 38, 0.98)", zIndex: 10000, boxShadow: "0 0 25px rgba(239, 68, 68, 0.8)" }}>
           <span>⚠️ FULLSCREEN EXITED & TAB SWITCH DETECTED! (Strike {Math.min(3, totalStrikes)}/3)</span>
           <span style={{ fontWeight: 800 }}>Terminating in {Math.min(fullscreenSecondsLeft, tabSwitchSecondsLeft)}s</span>
@@ -795,8 +1122,11 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
             <button
               type="button"
               onClick={() => {
-                setTabSwitchViolation(false);
-                tabSwitchDeadlineRef.current = null;
+                if (!document.hidden && document.hasFocus()) {
+                  tabAwayRef.current = false;
+                  setTabSwitchViolation(false);
+                  tabSwitchDeadlineRef.current = null;
+                }
               }}
               style={{
                 background: "rgba(255,255,255,0.2)",
@@ -816,15 +1146,18 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       )}
 
       {/* 2. Tab Switch / Defocus Warning Banner */}
-      {!fullscreenViolation && tabSwitchViolation && (
+      {!paused && !fullscreenViolation && tabSwitchViolation && (
         <div className="proctor-warning-banner" style={{ background: "rgba(239, 68, 68, 0.98)", zIndex: 10000, boxShadow: "0 0 25px rgba(239, 68, 68, 0.8)" }}>
           <span>⚠️ TAB SWITCH / WINDOW DEFOCUS DETECTED! (Strike {Math.min(3, totalStrikes)}/3)</span>
           <span style={{ fontWeight: 800 }}>Terminating in {tabSwitchSecondsLeft}s</span>
           <button
             type="button"
             onClick={() => {
-              setTabSwitchViolation(false);
-              tabSwitchDeadlineRef.current = null;
+              if (!document.hidden && document.hasFocus()) {
+                tabAwayRef.current = false;
+                setTabSwitchViolation(false);
+                tabSwitchDeadlineRef.current = null;
+              }
             }}
             style={{
               background: "#FFFFFF",
@@ -844,7 +1177,7 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       )}
 
       {/* 3. Fullscreen Warning Banner (Non-blocking / No screen blackout) */}
-      {fullscreenViolation && !tabSwitchViolation && (
+      {!paused && fullscreenViolation && !tabSwitchViolation && (
         <div className="proctor-warning-banner" style={{ background: "rgba(220, 38, 38, 0.98)", zIndex: 9999 }}>
           <span>⚠️ FULLSCREEN EXITED: Return to fullscreen immediately! (Strike {Math.min(3, totalStrikes)}/3)</span>
           <span style={{ fontWeight: 800 }}>Terminating in {fullscreenSecondsLeft}s</span>
@@ -869,15 +1202,15 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       )}
 
       {/* 3. Multi-Person Detected Warning Banner (YOLO Model) */}
-      {multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
-        <div className="proctor-warning-banner" style={{ background: "rgba(220, 38, 38, 0.98)", zIndex: 9999, boxShadow: "0 0 25px rgba(220, 38, 38, 0.8)" }}>
+      {!paused && multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
+        <div className="proctor-warning-banner" style={{ background: "rgba(220, 38, 38, 0.98)", zIndex: 9999, boxShadow: "0 0 25px rgba(220, 38, 68, 0.8)" }}>
           <span>⚠️ WARNING: MULTIPLE PEOPLE DETECTED IN CAMERA! Only 1 candidate is permitted in frame.</span>
           <span style={{ fontWeight: 800 }}>Auto-Terminating in {multiplePersonSecondsLeft}s</span>
         </div>
       )}
 
       {/* 4. Mobile Phone Detected Warning Banner */}
-      {phoneViolation && !multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
+      {!paused && phoneViolation && !multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
         <div className="proctor-warning-banner" style={{ background: "rgba(220, 38, 38, 0.98)", zIndex: 9999, boxShadow: "0 0 25px rgba(220, 38, 38, 0.8)" }}>
           <span>⚠️ WARNING: MOBILE PHONE DETECTED! Unauthorized electronic devices are strictly prohibited.</span>
           <span style={{ fontWeight: 800 }}>Auto-Terminating in {phoneSecondsLeft}s</span>
@@ -885,7 +1218,7 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       )}
 
       {/* 5. No Person Detected Floating Alert Banner */}
-      {noPersonViolation && !multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
+      {!paused && noPersonViolation && !multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
         <div className="proctor-warning-banner" style={{ zIndex: 9999 }}>
           <span>⚠️ WARNING: Sit directly in front of the webcam. No candidate detected!</span>
           <span style={{ fontWeight: 800 }}>Auto-Terminating in {noPersonSecondsLeft}s</span>
@@ -893,7 +1226,7 @@ export default function ProctoringOverlay({ examId, onTerminate, onViolation }) 
       )}
 
       {/* 6. Biometric Face Mismatch / Unrecognized Alert Banner */}
-      {faceMismatchViolation && !noPersonViolation && !multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
+      {!paused && faceMismatchViolation && !noPersonViolation && !multiplePersonViolation && !fullscreenViolation && !tabSwitchViolation && (
         <div className="proctor-warning-banner" style={{ background: "rgba(220, 38, 38, 0.95)", zIndex: 9999 }}>
           <span>⚠️ WARNING: Biometric Face Mismatch or Face Unrecognized! Ensure your face is clearly visible.</span>
           <span style={{ fontWeight: 800 }}>Auto-Terminating in {faceMismatchSecondsLeft}s</span>

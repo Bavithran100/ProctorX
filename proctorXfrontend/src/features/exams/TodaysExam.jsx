@@ -112,27 +112,30 @@ export default function TodayExams() {
   function formatAllowedWindow(startStr, endStr) {
     if (!startStr || !endStr) return "Schedule details unavailable";
     const start = new Date(startStr);
-    const end = new Date(endStr.endsWith("Z") ? endStr : endStr + "Z");
-    const dateFormatted = start.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric"
-    });
-    const startTime = start.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const endTime = end.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    return `${dateFormatted} • ${startTime} – ${endTime}`;
+    const end = new Date(endStr);
+    const opts = { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" };
+    return `${start.toLocaleString([], opts)} → ${end.toLocaleString([], opts)}`;
+  }
+
+  function formatSingleDateTime(dateStr) {
+    if (!dateStr) return "N/A";
+    const d = new Date(dateStr);
+    return isNaN(d.getTime())
+      ? String(dateStr)
+      : d.toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
   }
 
   function getLiveButtonState(exam) {
     const start = new Date(exam.startTime);
-    const end = new Date(exam.endTime.endsWith("Z") ? exam.endTime : exam.endTime + "Z");
+    const end = new Date(exam.endTime);
 
     if (now < start) {
       return {
         text: "Opens at " + start.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         disabled: true,
         statusClass: "pending",
-        statusText: "Scheduled Today"
+        statusText: "Scheduled Today",
+        isSubmitted: false
       };
     }
     if (now > end) {
@@ -140,7 +143,18 @@ export default function TodayExams() {
         text: "Window Closed",
         disabled: true,
         statusClass: "fail",
-        statusText: "Concluded"
+        statusText: "Concluded",
+        isSubmitted: Boolean(exam.hasSubmitted)
+      };
+    }
+
+    if (exam.hasSubmitted && !exam.canEnter) {
+      return {
+        text: "🔒 Already Submitted",
+        disabled: true,
+        statusClass: "approved",
+        statusText: "Submitted",
+        isSubmitted: true
       };
     }
 
@@ -148,7 +162,8 @@ export default function TodayExams() {
       text: "Enter Exam Security Check →",
       disabled: false,
       statusClass: "approved",
-      statusText: "Active Window"
+      statusText: "Active Window",
+      isSubmitted: false
     };
   }
 
@@ -420,10 +435,19 @@ export default function TodayExams() {
             {/* 1. LIVE ACTIVE EXAMS TAB */}
             {activeTab === "live" && (
               <>
-                {liveExams.length === 0 ? (
+                {(() => {
+                  const visibleLive = liveExams.filter((exam) => {
+                    const start = new Date(exam.startTime);
+                    const end = new Date(exam.endTime);
+                    const openNow = now >= start && now < end;
+                    const notAttended = !exam.hasSubmitted || Boolean(exam.canEnter);
+                    return openNow && notAttended;
+                  });
+                  if (visibleLive.length === 0) {
+                    return (
                   <div className="empty-state">
                     <h4 style={{ color: "var(--text-primary)", marginBottom: 6 }}>No Live Active Examinations</h4>
-                    <p>There are no live exams matching your filters at this moment.</p>
+                    <p>There are no open, unattended exams from your coordinator right now.</p>
                     <div style={{ display: "flex", gap: 10, justifyContent: "center", marginTop: 14 }}>
                       {hasActiveFilters && (
                         <button className="ghost-btn" onClick={clearFilters}>
@@ -435,9 +459,11 @@ export default function TodayExams() {
                       </button>
                     </div>
                   </div>
-                ) : (
+                    );
+                  }
+                  return (
                   <div className="section-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))" }}>
-                    {liveExams.map((exam) => {
+                    {visibleLive.map((exam) => {
                       const btn = getLiveButtonState(exam);
                       const coordinator = exam.coordinatorName || "Faculty Coordinator";
 
@@ -499,19 +525,25 @@ export default function TodayExams() {
                                 <span>Total Marks</span>
                                 <strong>{exam.totalMarks || 100} Marks</strong>
                               </div>
-                              <div className="meta-item" style={{ gridColumn: "span 2" }}>
-                                <span>Allowed Entry Window</span>
-                                <strong style={{ fontSize: "0.78rem", color: "var(--primary-light)" }}>
-                                  {formatAllowedWindow(exam.startTime, exam.endTime)}
+                              <div className="meta-item">
+                                <span>Window Starts</span>
+                                <strong style={{ fontSize: "0.76rem", color: "var(--primary-light)" }}>
+                                  {formatSingleDateTime(exam.startTime)}
+                                </strong>
+                              </div>
+                              <div className="meta-item">
+                                <span>Window Ends</span>
+                                <strong style={{ fontSize: "0.76rem", color: "#FCD34D" }}>
+                                  {formatSingleDateTime(exam.endTime)}
                                 </strong>
                               </div>
                             </div>
                           </div>
 
-                          <div className="card-footer" style={{ borderTop: "none", paddingTop: 8 }}>
+                          <div className="card-footer" style={{ borderTop: "none", paddingTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
                             <button
                               className={btn.disabled ? "secondary-btn" : "primary-btn"}
-                              style={{ width: "100%" }}
+                              style={{ width: "100%", opacity: btn.isSubmitted ? 0.8 : 1 }}
                               disabled={btn.disabled}
                               onClick={() => navigate(`/exam/${exam.id}/security`)}
                             >
@@ -522,7 +554,8 @@ export default function TodayExams() {
                       );
                     })}
                   </div>
-                )}
+                  );
+                })()}
               </>
             )}
 
@@ -539,6 +572,9 @@ export default function TodayExams() {
                     {filteredAttended.map((exam) => {
                       const coordinator = exam.coordinatorName || "Faculty Coordinator";
                       const isPass = exam.isPass ?? exam.score >= (exam.totalMarks / 2);
+                      const isWindowOpen =
+                        Boolean(exam.windowActive) ||
+                        (exam.startTime && exam.endTime && now >= new Date(exam.startTime) && now < new Date(exam.endTime));
 
                       return (
                         <div
@@ -552,14 +588,46 @@ export default function TodayExams() {
                           }}
                         >
                           <div>
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
-                              <span className="status-chip approved">
-                                ✓ Official Score: {exam.score} / {exam.totalMarks} ({exam.percentage}%)
-                              </span>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                <span className="status-chip approved">
+                                  ✓ Score: {exam.score} / {exam.totalMarks} ({exam.percentage}%)
+                                </span>
+                                {isWindowOpen && (
+                                  <span
+                                    className="status-chip"
+                                    style={{
+                                      background: "rgba(16, 185, 129, 0.18)",
+                                      border: "1px solid rgba(52, 211, 153, 0.55)",
+                                      color: "#34D399",
+                                      fontWeight: 700
+                                    }}
+                                  >
+                                    <span className="badge-dot" /> Window Active
+                                  </span>
+                                )}
+                              </div>
                               <span className="status-chip" style={{ background: "var(--bg-surface-1)", color: "var(--cyan)" }}>
                                 {exam.examType === "CODING" ? "💻 Coding IDE" : "📝 MCQ Test"}
                               </span>
                             </div>
+
+                            {isWindowOpen && (
+                              <div
+                                style={{
+                                  padding: "8px 12px",
+                                  marginBottom: 12,
+                                  borderRadius: "var(--radius-sm)",
+                                  background: "rgba(245, 158, 11, 0.12)",
+                                  border: "1px solid rgba(245, 158, 11, 0.4)",
+                                  color: "#FCD34D",
+                                  fontSize: "0.8rem",
+                                  fontWeight: 600
+                                }}
+                              >
+                                ℹ️ You have submitted this exam, but the exam window is still open.
+                              </div>
+                            )}
 
                             <h3 style={{ fontSize: "1.2rem", marginBottom: 8, color: "var(--text-primary)" }}>
                               {exam.title}
@@ -597,7 +665,19 @@ export default function TodayExams() {
                               <div className="meta-item">
                                 <span>Standing</span>
                                 <strong style={{ color: isPass ? "#34D399" : "#F87171" }}>
-                                  {isPass ? "Passed" : "Needs Review"}
+                                  {exam.sessionStatus === "TERMINATED" ? "Auto-Submitted (Terminated)" : isPass ? "Passed" : "Needs Review"}
+                                </strong>
+                              </div>
+                              <div className="meta-item">
+                                <span>Window Starts</span>
+                                <strong style={{ fontSize: "0.75rem" }}>
+                                  {formatSingleDateTime(exam.startTime)}
+                                </strong>
+                              </div>
+                              <div className="meta-item">
+                                <span>Window Ends</span>
+                                <strong style={{ fontSize: "0.75rem", color: isWindowOpen ? "#34D399" : "var(--text-secondary)" }}>
+                                  {formatSingleDateTime(exam.endTime)}
                                 </strong>
                               </div>
                               <div className="meta-item" style={{ gridColumn: "span 2" }}>

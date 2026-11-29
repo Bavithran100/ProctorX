@@ -62,4 +62,10 @@ public class ExamSessionEntity {
     private Status status;
 
     private String warning="";
+
+    // Server-authoritative proctoring strike counter (fullscreen exit + tab switch)
+    private int strikeCount;
+
+    // Active tab lease token issued on exam entry to block multi-tab / multi-browser bypasses
+    private String activeTabToken;
 }

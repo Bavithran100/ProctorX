@@ -14,7 +14,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/admin/ai")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
+@PreAuthorize("hasRole('COORDINATOR')")
 public class AiQuestionController {
 
     private final AiQuestionService aiQuestionService;
@@ -23,11 +23,8 @@ public class AiQuestionController {
 
     private boolean isUserAuthorized(com.example.ProctorX.Entity.AuthEntity user) {
         if (user == null) return false;
-        var role = user.getRole();
-        return role == com.example.ProctorX.Entity.AuthEntity.Role.ADMIN
-                || role == com.example.ProctorX.Entity.AuthEntity.Role.SUPER_ADMIN
-                || role == com.example.ProctorX.Entity.AuthEntity.Role.COLLEGE_ADMIN
-                || role == com.example.ProctorX.Entity.AuthEntity.Role.COORDINATOR;
+        return user.getRole() == com.example.ProctorX.Entity.AuthEntity.Role.COORDINATOR
+                && user.isCoordinatorFullyApproved();
     }
 
     @PostMapping("/generate-mcq")

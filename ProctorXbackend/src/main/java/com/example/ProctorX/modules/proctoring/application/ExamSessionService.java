@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -51,10 +52,10 @@ public class ExamSessionService {
                 session.setInactiveOverLimit(inactiveSeconds > 600);
                 // Record the reconnect immediately so repeated page loads do not count it again.
                 session.setLastHeartbeat(LocalDateTime.now());
-                return sessionRepository.save(session);
             }
 
-            return session;
+            session.setActiveTabToken(UUID.randomUUID().toString());
+            return sessionRepository.save(session);
         }
 
         ExamSessionEntity session = new ExamSessionEntity();
@@ -64,6 +65,8 @@ public class ExamSessionService {
         session.setLastHeartbeat(LocalDateTime.now());
         session.setStatus(ExamSessionEntity.Status.ACTIVE);
         session.setDisconnectCount(0);
+        session.setStrikeCount(0);
+        session.setActiveTabToken(UUID.randomUUID().toString());
         session.setInactiveOverLimit(false);
         session.setCurrentScore(0);
 
@@ -110,6 +113,10 @@ public class ExamSessionService {
         session.setStatus(ExamSessionEntity.Status.SUBMITTED);
         session.setStatusMessage(message);
         sessionRepository.save(session);
+    }
+
+    public ExamSessionEntity saveSession(ExamSessionEntity session) {
+        return sessionRepository.save(session);
     }
 
     public void haltSession(ExamEntity exam, AuthEntity student, String reason) {
@@ -160,19 +167,33 @@ public class ExamSessionService {
         }
     }
 
+    public void validateTabToken(ExamSessionEntity session, String tabToken) {
+        if (session == null || tabToken == null || tabToken.isBlank()) {
+            return;
+        }
+        String active = session.getActiveTabToken();
+        if (active != null && !active.isBlank() && !active.equals(tabToken)) {
+            throw new IllegalStateException("SESSION_ACTIVE_IN_OTHER_TAB");
+        }
+    }
+
+    public ExamSessionEntity incrementStrike(ExamSessionEntity session) {
+        session.setStrikeCount(session.getStrikeCount() + 1);
+        session.setLastHeartbeat(LocalDateTime.now());
+        return sessionRepository.save(session);
+    }
+
     public void heartbeat(ExamEntity exam, AuthEntity student) {
 
         ExamSessionEntity session = sessionRepository
                 .findByExamAndStudent(exam, student)
                 .orElseThrow(() -> new RuntimeException("SESSION_NOT_FOUND"));
 
-
-
-        if (session.getStatus() == ExamSessionEntity.Status.LOCKED) {
-            throw new IllegalStateException("SESSION_WAITING");
-        }
-
-        if (session.getStatus() == ExamSessionEntity.Status.WAITING) {
+        if (session.getStatus() == ExamSessionEntity.Status.LOCKED
+                || session.getStatus() == ExamSessionEntity.Status.WAITING) {
+            // Keep heartbeat fresh while held by coordinator so inactivity / disconnect checks do not trip.
+            session.setLastHeartbeat(LocalDateTime.now());
+            sessionRepository.save(session);
             throw new IllegalStateException("SESSION_WAITING");
         }
 
@@ -182,16 +203,14 @@ public class ExamSessionService {
         if (session.getStatus() == ExamSessionEntity.Status.SUBMITTED) {
             throw new IllegalStateException("EXAM_ALREADY_SUBMITTED");
         }
-        System.out.println(session.getWarning());
+
         if (session.getWarning() != null && !session.getWarning().isBlank()) {
-            String warning=session.getWarning();
+            String warning = session.getWarning();
             session.setWarning(null);
             session.setLastHeartbeat(LocalDateTime.now());
             sessionRepository.save(session);
             throw new ExamWarningException(warning);
         }
-
-
 
         session.setLastHeartbeat(LocalDateTime.now());
         sessionRepository.save(session);

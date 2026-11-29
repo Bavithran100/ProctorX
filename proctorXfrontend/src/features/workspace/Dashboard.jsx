@@ -1,6 +1,6 @@
 import { useSelector, useDispatch } from "react-redux";
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { loginSuccess, logout } from "../../shared/state/AuthSlice";
 import Client from "../../shared/api/Client";
 import AppShell from "../../shared/components/AppShell";
@@ -13,6 +13,12 @@ import "../../App.css";
 export default function Dashboard() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const isOfflineRedirect = searchParams.get("offline") === "true";
+  const offlineExamId = searchParams.get("examId");
+  const offlineTitle = searchParams.get("title") || "Live Examination";
+  const offlineDisconnects = parseInt(searchParams.get("disconnects") || "0", 10);
+  const offlineMaxDisconnects = parseInt(searchParams.get("maxDisconnects") || "3", 10);
 
   const {
     role,
@@ -141,7 +147,7 @@ export default function Dashboard() {
                 type: ae.examType === "CODING" ? "CODING_EXAM" : "EXAM",
                 title: ae.title || "Proctored Examination",
                 examId: ae.examId,
-                resumeUrl: ae.examType === "CODING" ? `/exam/${ae.examId}/start-coding` : `/exam/${ae.examId}/start`
+                resumeUrl: `/exam/${ae.examId}/security`
               });
             } else {
               const activeAdaptiveRes = await Client.get("/adaptive/active-session");
@@ -247,6 +253,53 @@ export default function Dashboard() {
   return (
     <AppShell title={getWelcomeTitle()} subtitle={getWelcomeSubtitle()} activeNav="/dashboard">
       <div className="dashboard-shell">
+        {/* OFFLINE EXAM INTERRUPTION BANNER */}
+        {isOfflineRedirect && (
+          <div
+            className="card"
+            style={{
+              background: "linear-gradient(135deg, rgba(239, 68, 68, 0.16), rgba(245, 158, 11, 0.14))",
+              border: "1px solid rgba(239, 68, 68, 0.45)",
+              marginBottom: 24,
+              padding: "20px 24px"
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 16 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <div style={{ fontSize: "2rem" }}>📡</div>
+                <div>
+                  <strong style={{ color: "#FCA5A5", fontSize: "1.05rem", display: "block", marginBottom: 4 }}>
+                    You Are Offline — Examination Paused & Progress Saved
+                  </strong>
+                  <p style={{ margin: 0, fontSize: "0.86rem", color: "#E2E8F0", lineHeight: 1.5 }}>
+                    Network connection dropped during <strong>{offlineTitle}</strong>. Once your internet is back, resume your exam through the security check. (Reconnects used: <strong>{offlineDisconnects} / {offlineMaxDisconnects}</strong>)
+                  </p>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 10 }}>
+                {offlineExamId && (
+                  <button
+                    type="button"
+                    className="btn-primary-gradient"
+                    onClick={() => navigate(`/exam/${offlineExamId}/security`)}
+                    style={{ padding: "10px 20px", fontSize: "0.9rem", fontWeight: 700 }}
+                  >
+                    🔄 Reconnect & Resume Exam →
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => setSearchParams({})}
+                  style={{ padding: "10px 14px", fontSize: "0.85rem" }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ACTIVE EXAM / ADAPTIVE SESSION REJOIN BANNER */}
         {activeSession && (
           <div

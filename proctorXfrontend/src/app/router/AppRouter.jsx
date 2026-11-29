@@ -188,13 +188,13 @@ export default function AppRouter() {
           }
         />
 
-        {/* Admin & Coordinator Protected Routes */}
+        {/* Coordinator-Only Exam Authoring Routes */}
         <Route
           path="/admin/create-exam"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
-              requireApproval={false}
+              allowedRoles={["COORDINATOR"]}
+              requireApproval={true}
               featureTitle="Create New Examination"
               featureDescription="Examination authoring and scheduling requires verified coordinator access."
             >
@@ -206,8 +206,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/add-questions"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
-              requireApproval={false}
+              allowedRoles={["COORDINATOR"]}
+              requireApproval={true}
               featureTitle="Question Catalog Authoring"
               featureDescription="Authoring and managing assessment questions requires coordinator approval."
             >
@@ -219,8 +219,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/generate-ai"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
-              requireApproval={false}
+              allowedRoles={["COORDINATOR"]}
+              requireApproval={true}
               featureTitle="AI Assessment Generator"
               featureDescription="AI challenge generation requires verified coordinator access."
             >
@@ -232,8 +232,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/coding-manual"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
-              requireApproval={false}
+              allowedRoles={["COORDINATOR"]}
+              requireApproval={true}
               featureTitle="Coding IDE Challenge Authoring"
               featureDescription="Coding challenge creation requires verified coordinator access."
             >
@@ -245,8 +245,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/coding-plan"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
-              requireApproval={false}
+              allowedRoles={["COORDINATOR"]}
+              requireApproval={true}
               featureTitle="Algorithm Blueprint Planning"
               featureDescription="Algorithmic problem planning requires verified coordinator access."
             >
@@ -258,8 +258,8 @@ export default function AppRouter() {
           path="/admin/exams/:examId/coding-ai"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COLLEGE_ADMIN", "COORDINATOR"]}
-              requireApproval={false}
+              allowedRoles={["COORDINATOR"]}
+              requireApproval={true}
               featureTitle="AI Coding Challenge Generator"
               featureDescription="AI algorithm generation requires verified coordinator access."
             >
@@ -357,9 +357,9 @@ export default function AppRouter() {
           path="/admin/compiler-settings"
           element={
             <ProtectedRoute
-              allowedRoles={["ADMIN", "SUPER_ADMIN", "COORDINATOR"]}
+              allowedRoles={["ADMIN", "SUPER_ADMIN"]}
               featureTitle="Compiler Engine Management"
-              featureDescription="Configuring execution compilers and cloud failovers requires verified access."
+              featureDescription="Configuring execution compilers and cloud failovers requires Super Admin access."
             >
               <CompilerSettings />
             </ProtectedRoute>
@@ -452,7 +452,7 @@ export default function AppRouter() {
         <Route
           path="/results"
           element={
-            <ProtectedRoute allowedRoles={["STUDENT", "ADMIN", "COORDINATOR"]} requireApproval={false}>
+            <ProtectedRoute allowedRoles={["STUDENT", "ADMIN", "COORDINATOR"]} requireApproval={true}>
               <Results />
             </ProtectedRoute>
           }
