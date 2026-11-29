@@ -8,6 +8,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLParameters;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -25,9 +29,27 @@ public class EmailServiceImpl implements EmailService {
 
     private static final Logger log = LoggerFactory.getLogger(EmailServiceImpl.class);
     private static final ObjectMapper objectMapper = new ObjectMapper();
-    private static final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .build();
+    private static final String[] CLASSICAL_NAMED_GROUPS = {"x25519", "secp256r1", "secp384r1"};
+    private static final HttpClient httpClient = createEmailHttpClient(new String[]{"TLSv1.2", "TLSv1.3"});
+    private static final HttpClient tls12HttpClient = createEmailHttpClient(new String[]{"TLSv1.2"});
+
+    private static HttpClient createEmailHttpClient(String[] protocols) {
+        HttpClient.Builder builder = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10));
+        try {
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            sslContext.init(null, null, null);
+            SSLParameters sslParameters = new SSLParameters();
+            sslParameters.setProtocols(protocols);
+            sslParameters.setNamedGroups(CLASSICAL_NAMED_GROUPS);
+            sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
+            builder.sslContext(sslContext).sslParameters(sslParameters);
+        } catch (Exception ignored) {
+            // Fall back to JVM default SSLContext if explicit TLS configuration fails
+        }
+        return builder.build();
+    }
     private static final DateTimeFormatter EMAIL_TIME_FORMAT = DateTimeFormatter
             .ofPattern("dd MMM yyyy, hh:mm a 'IST'")
             .withZone(ZoneId.of("Asia/Kolkata"));
@@ -266,12 +288,14 @@ public class EmailServiceImpl implements EmailService {
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(emailJsUrl.trim()))
+                    .timeout(Duration.ofSeconds(15))
                     .header("Content-Type", "application/json")
-                    .header("User-Agent", "AlgoCortex-Backend/1.0")
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendWithTlsFallback(request, toEmail);
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
                 log.info("Email successfully dispatched via EmailJS REST API to: {}", toEmail);
                 return true;
@@ -286,6 +310,25 @@ public class EmailServiceImpl implements EmailService {
         } catch (Exception e) {
             log.warn("EmailJS API dispatch error for {}: {}", toEmail, e.getMessage());
             return false;
+        }
+    }
+
+    private HttpResponse<String> sendWithTlsFallback(HttpRequest request, String toEmail)
+            throws IOException, InterruptedException {
+        try {
+            return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (SSLHandshakeException handshakeEx) {
+            log.warn("Primary TLS handshake failed for {} ({}), retrying with TLSv1.2 HTTP/1.1...",
+                    toEmail, handshakeEx.getMessage());
+            return tls12HttpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (IOException ioEx) {
+            String msg = ioEx.getMessage() != null ? ioEx.getMessage().toLowerCase() : "";
+            if (msg.contains("handshake") || msg.contains("eof")) {
+                log.warn("Primary TLS connection interrupted for {} ({}), retrying with TLSv1.2 HTTP/1.1...",
+                        toEmail, ioEx.getMessage());
+                return tls12HttpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            }
+            throw ioEx;
         }
     }
 
