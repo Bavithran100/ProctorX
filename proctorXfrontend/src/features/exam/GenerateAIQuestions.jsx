@@ -57,11 +57,35 @@ export default function GenerateAIQuestions() {
         const payload = mapQuestion(q);
         await Client.post(`/admin/exams/${examId}/questions`, payload);
       }
-      alert("All AI-generated questions were saved successfully!");
+      alert("All AI-generated questions were saved successfully as Draft!");
       navigate(`/admin/exams/${examId}/add-questions`);
     } catch (err) {
       console.error("Failed to save questions", err);
       alert("Failed to save generated questions.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveAndPublishQuestions() {
+    if (plannedQuestionCount && questions.length !== plannedQuestionCount) {
+      alert(`Please generate exactly ${plannedQuestionCount} questions for this examination.`);
+      return;
+    }
+
+    try {
+      setSaving(true);
+      for (let q of questions) {
+        const payload = mapQuestion(q);
+        await Client.post(`/admin/exams/${examId}/questions`, payload);
+      }
+      await Client.post(`/admin/exams/${examId}/publish`);
+      alert("All AI-generated questions saved and examination PUBLISHED successfully!");
+      navigate(`/admin/exam-history`);
+    } catch (err) {
+      console.error("Failed to save and publish questions", err);
+      const msg = err.response?.data?.message || err.response?.data || "Failed to publish exam.";
+      alert(typeof msg === "string" ? msg : JSON.stringify(msg));
     } finally {
       setSaving(false);
     }
@@ -129,15 +153,24 @@ export default function GenerateAIQuestions() {
         {/* Question Preview & Confirmation */}
         {questions.length > 0 && (
           <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12 }}>
-              <h3 style={{ fontSize: "1.2rem" }}>Generated Questions Preview ({questions.length})</h3>
-              <button
-                className="submit-btn"
-                onClick={saveQuestions}
-                disabled={saving}
-              >
-                {saving ? "Saving to Exam..." : "✓ Approve & Save These Questions"}
-              </button>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, flexWrap: "wrap", gap: 10 }}>
+              <h3 style={{ fontSize: "1.2rem", margin: 0 }}>Generated Questions Preview ({questions.length})</h3>
+              <div style={{ display: "flex", gap: 10 }}>
+                <button
+                  className="secondary-btn"
+                  onClick={saveQuestions}
+                  disabled={saving}
+                >
+                  {saving ? "Saving..." : "💾 Save as Draft"}
+                </button>
+                <button
+                  className="submit-btn"
+                  onClick={saveAndPublishQuestions}
+                  disabled={saving}
+                >
+                  {saving ? "Publishing..." : "🚀 Save & Publish Exam"}
+                </button>
+              </div>
             </div>
 
             {questions.map((q, i) => (
@@ -170,13 +203,20 @@ export default function GenerateAIQuestions() {
               </div>
             ))}
 
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8, gap: 10 }}>
               <button
-                className="submit-btn"
+                className="secondary-btn"
                 onClick={saveQuestions}
                 disabled={saving}
               >
-                {saving ? "Saving to Exam..." : "✓ Approve & Save These Questions"}
+                {saving ? "Saving..." : "💾 Save as Draft"}
+              </button>
+              <button
+                className="submit-btn"
+                onClick={saveAndPublishQuestions}
+                disabled={saving}
+              >
+                {saving ? "Publishing..." : "🚀 Save & Publish Exam"}
               </button>
             </div>
           </div>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { useSelector } from "react-redux";
 import Client from "../../shared/api/Client";
 import AppShell from "../../shared/components/AppShell";
 import "../../AdminMonitoring.css";
@@ -17,12 +18,17 @@ const formatDateTime = (dateVal) => {
 };
 
 export default function CoordinatorExamHistory() {
+  const navigate = useNavigate();
+  const role = useSelector((state) => state.auth.role);
+  const isCoordinatorRole = role === "COORDINATOR";
+  const isSuperAdmin = role === "SUPER_ADMIN" || role === "ADMIN";
   const [exams, setExams] = useState([]);
   const [loading, setLoading] = useState(true);
   const [expandedExamId, setExpandedExamId] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [collegeFilter, setCollegeFilter] = useState("ALL");
 
   const loadExamHistory = () => {
     Client.get("/admin/monitor/exam-history")
@@ -62,26 +68,64 @@ export default function CoordinatorExamHistory() {
     }
   };
 
+  const handlePublishExam = async (examId) => {
+    try {
+      await Client.post(`/admin/exams/${examId}/publish`);
+      alert("Exam published successfully! Students can now see and enter it in their active window.");
+      loadExamHistory();
+    } catch (err) {
+      console.error("Failed to publish exam", err);
+      const msg = err.response?.data?.message || err.response?.data || "Failed to publish exam.";
+      alert(typeof msg === "string" ? msg : JSON.stringify(msg));
+    }
+  };
+
+  const handleDeleteExam = async (examId, title) => {
+    if (!window.confirm(`Are you sure you want to permanently DELETE "${title || 'this examination'}"?\n\nThis will permanently delete the exam, all questions, test cases, student sessions, and submissions, and free up database storage and remove virtual contests.`)) {
+      return;
+    }
+    try {
+      await Client.delete(`/admin/exams/${examId}`);
+      alert("Examination and all associated questions, sessions, and records deleted successfully!");
+      loadExamHistory();
+    } catch (err) {
+      console.error("Failed to delete exam", err);
+      const msg = err.response?.data?.message || err.response?.data || "Failed to delete exam.";
+      alert(typeof msg === "string" ? msg : JSON.stringify(msg));
+    }
+  };
+
+  const collegeOptions = useMemo(() => {
+    const names = new Set();
+    exams.forEach((e) => {
+      if (e.organizationName) names.add(e.organizationName);
+    });
+    return [...names].sort();
+  }, [exams]);
+
   const filteredExams = useMemo(() => {
     return exams.filter((exam) => {
       if (typeFilter !== "ALL" && exam.examType !== typeFilter) return false;
       if (statusFilter !== "ALL" && exam.status !== statusFilter) return false;
+      if (collegeFilter !== "ALL" && exam.organizationName !== collegeFilter) return false;
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matchTitle = exam.title?.toLowerCase().includes(q);
         const matchDesc = exam.description?.toLowerCase().includes(q);
+        const matchCoord = exam.coordinatorName?.toLowerCase().includes(q);
+        const matchOrg = exam.organizationName?.toLowerCase().includes(q);
         const matchAttendee = exam.submissions?.some((s) =>
           s.studentName?.toLowerCase().includes(q) ||
           s.studentEmail?.toLowerCase().includes(q) ||
           s.username?.toLowerCase().includes(q)
         );
-        if (!matchTitle && !matchDesc && !matchAttendee) return false;
+        if (!matchTitle && !matchDesc && !matchCoord && !matchOrg && !matchAttendee) return false;
       }
 
       return true;
     });
-  }, [exams, typeFilter, statusFilter, searchQuery]);
+  }, [exams, typeFilter, statusFilter, collegeFilter, searchQuery]);
 
   // Overall KPI statistics
   const totalExamsCreated = exams.length;
@@ -190,15 +234,36 @@ export default function CoordinatorExamHistory() {
               <option value="PUBLISHED">Published Only</option>
               <option value="DRAFT">Draft Only</option>
             </select>
+
+            {isSuperAdmin && collegeOptions.length > 0 && (
+              <select
+                value={collegeFilter}
+                onChange={(e) => setCollegeFilter(e.target.value)}
+                style={{
+                  padding: "6px 12px",
+                  fontSize: "0.85rem",
+                  background: "var(--bg-surface-2)",
+                  border: "1px solid var(--border-medium)",
+                  borderRadius: "var(--radius-md)",
+                  color: "var(--text-primary)"
+                }}
+              >
+                <option value="ALL">All Colleges ({collegeOptions.length})</option>
+                {collegeOptions.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            )}
           </div>
 
-          {(searchQuery || typeFilter !== "ALL" || statusFilter !== "ALL") && (
+          {(searchQuery || typeFilter !== "ALL" || statusFilter !== "ALL" || collegeFilter !== "ALL") && (
             <button
               className="ghost-btn"
               onClick={() => {
                 setSearchQuery("");
                 setTypeFilter("ALL");
                 setStatusFilter("ALL");
+                setCollegeFilter("ALL");
               }}
               style={{ fontSize: "0.8rem", padding: "4px 10px" }}
             >
@@ -261,6 +326,16 @@ export default function CoordinatorExamHistory() {
                         <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
                           ID: #{exam.examId}
                         </span>
+                        {exam.organizationName && (
+                          <span className="status-chip" style={{ fontSize: "0.72rem", background: "rgba(99, 102, 241, 0.14)", color: "#A5B4FC" }}>
+                            🏛️ {exam.organizationName}{exam.orgCode ? ` [${exam.orgCode}]` : ""}
+                          </span>
+                        )}
+                        {exam.coordinatorName && (
+                          <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                            👤 {exam.coordinatorName}
+                          </span>
+                        )}
                       </div>
 
                       <h3 style={{ fontSize: "1.2rem", margin: "2px 0", color: "var(--text-primary)" }}>
@@ -270,6 +345,54 @@ export default function CoordinatorExamHistory() {
                       <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", margin: 0 }}>
                         {exam.description || "Institutional assessment round."}
                       </p>
+
+                      {/* Management Action Buttons (Strictly Coordinator Only) */}
+                      {isCoordinatorRole && (
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                          {exam.status === "DRAFT" && (
+                            <button
+                              className="primary-btn"
+                              style={{
+                                fontSize: "0.75rem",
+                                padding: "4px 10px",
+                                background: "linear-gradient(135deg, #10B981, #059669)",
+                                borderColor: "#34D399"
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handlePublishExam(exam.examId);
+                              }}
+                            >
+                              🚀 Publish Exam
+                            </button>
+                          )}
+                          <button
+                            className="secondary-btn"
+                            style={{ fontSize: "0.75rem", padding: "4px 10px" }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate(exam.examType === "CODING" ? `/admin/exams/${exam.examId}/coding-manual` : `/admin/exams/${exam.examId}/add-questions`);
+                            }}
+                          >
+                            ✏️ Manage Questions
+                          </button>
+                          <button
+                            className="ghost-btn"
+                            style={{
+                              fontSize: "0.75rem",
+                              padding: "4px 10px",
+                              color: "#F87171",
+                              borderColor: "rgba(239, 68, 68, 0.4)"
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteExam(exam.examId, exam.title);
+                            }}
+                          >
+                            🗑️ Delete Exam
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Quick Metadata Stats */}

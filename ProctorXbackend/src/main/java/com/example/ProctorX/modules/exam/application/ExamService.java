@@ -1,20 +1,14 @@
 package com.example.ProctorX.Service.Impl;
 
-import com.example.ProctorX.Entity.CodingQuestionEntity;
-import com.example.ProctorX.Entity.ExamEntity;
-import com.example.ProctorX.Entity.QuestionEntity;
-import com.example.ProctorX.Entity.TestCaseEntity;
-import com.example.ProctorX.Repository.CodingQuestionRepository;
-import com.example.ProctorX.Repository.ExamRepository;
-import com.example.ProctorX.Repository.QuestionRepository;
+import com.example.ProctorX.Entity.*;
+import com.example.ProctorX.Repository.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -25,6 +19,10 @@ public class ExamService {
     private final ExamRepository examRepository;
     private final QuestionRepository questionRepository;
     private final CodingQuestionRepository codingQuestionRepository;
+    private final ExamSessionRepository sessionRepository;
+    private final ExamSubmissionRepository submissionRepository;
+    private final AdminActionRepository actionRepository;
+    private final MalPracticeLogRepository malPracticeLogRepository;
 
     @Autowired
     private com.example.ProctorX.Service.AuthService authService;
@@ -51,6 +49,8 @@ public class ExamService {
                             : currentUser.getEmail().split("@")[0];
                     exam.setCoordinatorName(name);
                     exam.setCreatedBy(currentUser.getEmail());
+                    exam.setCoordinatorId(currentUser.getId());
+                    exam.setOrganizationId(currentUser.getOrganizationId());
                 }
             } catch (Exception ignored) {}
         }
@@ -63,16 +63,9 @@ public class ExamService {
         if (exam.getInstruction() != null) {
             exam.getInstruction().setExam(exam);
         }
-        ZoneId ist = ZoneId.of("Asia/Kolkata");
-        LocalDateTime istStart = exam.getStartTime();
-        LocalDateTime istEnd = exam.getEndTime();
-        exam.setStartTime(
-                istStart.atZone(ist).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()
-        );
 
-        exam.setEndTime(
-                istEnd.atZone(ist).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime()
-        );
+        // Preserve the coordinator's specified availability window directly
+        // without distorting timezone offsets
         exam.setStatus(ExamEntity.ExamStatus.DRAFT); // or PUBLISHED later
         examRepository.save(exam);
         return exam;
@@ -82,6 +75,29 @@ public class ExamService {
     public ExamEntity getExam(Long examId) {
         return examRepository.findById(examId)
                 .orElseThrow(() -> new RuntimeException("Exam not found with id: " + examId));
+    }
+
+    @Transactional
+    public void deleteExam(Long examId) {
+        ExamEntity exam = examRepository.findById(examId)
+                .orElseThrow(() -> new RuntimeException("Exam not found with id: " + examId));
+
+        // 1. Delete all malpractice logs and admin actions for sessions of this exam
+        List<ExamSessionEntity> sessions = sessionRepository.findByExam_Id(examId);
+        for (ExamSessionEntity session : sessions) {
+            List<AdminActionEntity> actions = actionRepository.findBySessionOrderByTimestampAsc(session);
+            actionRepository.deleteAll(actions);
+            List<MalPracticeLogEntity> logs = malPracticeLogRepository.findBySession(session);
+            malPracticeLogRepository.deleteAll(logs);
+        }
+        sessionRepository.deleteAll(sessions);
+
+        // 2. Delete all submissions for this exam (answers cascade delete)
+        List<ExamSubmissionEntity> submissions = submissionRepository.findByExam_Id(examId);
+        submissionRepository.deleteAll(submissions);
+
+        // 3. Delete exam itself (cascades to questions, coding questions, test cases, and instruction)
+        examRepository.delete(exam);
     }
 
     @Transactional(readOnly = true)
@@ -160,6 +176,35 @@ public class ExamService {
         }
 
         return codingQuestionRepository.save(question);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public List<CodingQuestionEntity> replaceCodingQuestions(Long examId, List<CodingQuestionEntity> questions) {
+        ExamEntity exam = examRepository.findById(examId)
+                .orElseThrow(() -> new RuntimeException("Exam not found"));
+
+        if (exam.getExamType() != ExamEntity.ExamType.CODING) {
+            throw new IllegalStateException("This exam does not accept coding questions");
+        }
+
+        List<CodingQuestionEntity> existing = codingQuestionRepository.findByExamId(examId);
+        if (existing != null && !existing.isEmpty()) {
+            codingQuestionRepository.deleteAll(existing);
+        }
+
+        List<CodingQuestionEntity> saved = new ArrayList<>();
+        long count = 0;
+        for (CodingQuestionEntity q : questions) {
+            if (count >= exam.getQuestionCount()) break;
+            q.setExam(exam);
+            q.setMarks(allocateQuestionMarks(exam, count));
+            if (q.getTestCases() != null) {
+                q.getTestCases().forEach(tc -> tc.setQuestion(q));
+            }
+            saved.add(codingQuestionRepository.save(q));
+            count++;
+        }
+        return saved;
     }
 
     public TestCaseEntity addTestCaseToQuestion(Long examId, Long questionId, TestCaseEntity testCase) {

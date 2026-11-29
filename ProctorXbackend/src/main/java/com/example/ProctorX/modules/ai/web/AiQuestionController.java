@@ -14,17 +14,23 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/admin/ai")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN', 'COORDINATOR')")
+@PreAuthorize("hasRole('COORDINATOR')")
 public class AiQuestionController {
 
     private final AiQuestionService aiQuestionService;
     private final AdaptiveEngineService adaptiveEngineService;
     private final com.example.ProctorX.Service.AuthService authService;
 
+    private boolean isUserAuthorized(com.example.ProctorX.Entity.AuthEntity user) {
+        if (user == null) return false;
+        return user.getRole() == com.example.ProctorX.Entity.AuthEntity.Role.COORDINATOR
+                && user.isCoordinatorFullyApproved();
+    }
+
     @PostMapping("/generate-mcq")
     public ResponseEntity<?> generateMcq(@RequestBody McqGenerationRequest request, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         try {
@@ -40,7 +46,7 @@ public class AiQuestionController {
     @PostMapping("/coding-plan")
     public ResponseEntity<?> generateCodingPlan(@RequestBody CodingPlanRequest request, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         try {
@@ -56,7 +62,7 @@ public class AiQuestionController {
     @PostMapping("/generate-single-coding-question")
     public ResponseEntity<?> generateSingleCodingQuestion(@RequestBody Map<String, Object> payload, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         try {
@@ -111,31 +117,16 @@ public class AiQuestionController {
     @PostMapping("/generate-coding-questions")
     public ResponseEntity<?> generateCodingQuestions(@RequestBody Map<String, Object> payload, org.springframework.security.core.Authentication auth) {
         var user = authService.getCurrentUser(auth);
-        if (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
+        if (!isUserAuthorized(user)) {
             return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         try {
-            int count = payload.get("questionCount") instanceof Number n ? n.intValue() : 1;
-            if (count <= 1) {
-                return generateSingleCodingQuestion(payload, auth);
-            }
-
-            List<Map<String, Object>> aggregatedQuestions = new ArrayList<>();
-            for (int i = 1; i <= count; i++) {
-                Map<String, Object> singlePayload = new LinkedHashMap<>(payload);
-                singlePayload.put("questionCount", i);
-                ResponseEntity<?> singleRes = generateSingleCodingQuestion(singlePayload, auth);
-                if (singleRes.getStatusCode().is2xxSuccessful() && singleRes.getBody() instanceof Map<?, ?> bodyMap) {
-                    @SuppressWarnings("unchecked")
-                    List<Map<String, Object>> qList = (List<Map<String, Object>>) bodyMap.get("questions");
-                    if (qList != null && !qList.isEmpty()) {
-                        aggregatedQuestions.addAll(qList);
-                    }
-                }
-            }
+            int count = payload.get("questionCount") instanceof Number n ? n.intValue() : 3;
+            List<Map<String, Object>> aggregatedQuestions = adaptiveEngineService.generateCodingExamQuestions(payload, count);
 
             return ResponseEntity.ok(Map.of(
                     "questions", aggregatedQuestions,
+                    "count", aggregatedQuestions.size(),
                     "status", "SUCCESS"
             ));
         } catch (IllegalStateException e) {

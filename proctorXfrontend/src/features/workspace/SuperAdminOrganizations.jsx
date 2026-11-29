@@ -53,6 +53,23 @@ export default function SuperAdminOrganizations() {
     }
   }
 
+  async function handleApproveCollegeAdmin(orgId) {
+    try {
+      setActionInProgress(true);
+      setError("");
+      setSuccess("");
+      const res = await Client.put(`/super-admin/organizations/${orgId}/approve-admin`);
+      if (res.data?.success) {
+        setSuccess(res.data.message || "College Administrator approved successfully.");
+        fetchOverview();
+      }
+    } catch (err) {
+      setError(formatApiError(err) || "Failed to approve college administrator.");
+    } finally {
+      setActionInProgress(false);
+    }
+  }
+
   async function handleDeleteOrganization() {
     if (!deleteModalOrg) return;
     if (deleteConfirmText.trim() !== deleteModalOrg.orgCode) {
@@ -237,9 +254,41 @@ export default function SuperAdminOrganizations() {
                         <span className="status-chip">{org.subscriptionPlan || "STARTER"}</span>
                       </div>
 
-                      <div style={{ marginTop: 8, fontSize: "0.84rem", color: "var(--text-muted)" }}>
-                        Admin: <strong style={{ color: "#E2E8F0" }}>{org.admin?.name || "Unassigned"}</strong> ({org.admin?.email || "-"}) ·
-                        Registered: <span>{new Date(org.createdAt).toLocaleDateString()}</span>
+                      <div style={{ marginTop: 8, fontSize: "0.84rem", color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                        <span>
+                          Admin: <strong style={{ color: "#E2E8F0" }}>{org.admin?.name || "Unassigned"}</strong> ({org.admin?.email || "-"}) ·
+                          Registered: <span>{new Date(org.createdAt).toLocaleDateString()}</span>
+                        </span>
+                        {org.admin && (
+                          org.admin.approved ? (
+                            <span className="status-chip success" style={{ fontSize: "0.68rem" }}>
+                              ✓ Super Admin Approved
+                            </span>
+                          ) : (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <span className="status-chip pending" style={{ fontSize: "0.68rem" }}>
+                                ⏳ Pending Super Admin Approval
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleApproveCollegeAdmin(org.id)}
+                                disabled={actionInProgress}
+                                style={{
+                                  fontSize: "0.74rem",
+                                  padding: "3px 10px",
+                                  borderRadius: 6,
+                                  background: "#4F46E5",
+                                  color: "#fff",
+                                  border: "none",
+                                  fontWeight: 600,
+                                  cursor: "pointer"
+                                }}
+                              >
+                                ✓ Approve College Admin
+                              </button>
+                            </div>
+                          )
+                        )}
                       </div>
                     </div>
 

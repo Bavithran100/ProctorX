@@ -34,6 +34,15 @@ export default function GenerateCodingAIQuestions() {
       .replace(/\\t/g, "\t");
   }
 
+  function formatTestCaseInputPreview(input) {
+    if (input == null || input === "") return "(empty)";
+    const str = String(input);
+    if (str.length > 120) {
+      return str.substring(0, 120).replace(/\n/g, " \n ") + `\n... [Scale Stress Vector — ${str.length.toLocaleString()} chars]`;
+    }
+    return str;
+  }
+
   function parseQuestionFromResponse(rawQ) {
     return {
       ...rawQ,
@@ -62,37 +71,27 @@ export default function GenerateCodingAIQuestions() {
     setLoading(true);
     setQuestions([]);
     setSolutions({});
-
-    const accumulated = [];
-    const newSolutions = {};
+    setProgressMsg("AlgoCortex Cognitive Vector Engine initializing batch synthesis...");
 
     try {
-      for (let i = 1; i <= count; i++) {
-        setCurrentStep(i);
-        setProgressMsg(
-          `Generating Problem ${i} of ${count} (${planningBrief.topic || "Core Concept"}) with 5 calibrated test cases...`
-        );
+      const res = await Client.post("/admin/ai/generate-coding-questions", {
+        ...planningBrief,
+        questionCount: count
+      });
 
-        const res = await Client.post("/admin/ai/generate-single-coding-question", {
-          ...planningBrief,
-          questionCount: i
-        });
+      const rawList = res.data?.questions || [];
+      const parsedList = rawList.map((rawQ) => parseQuestionFromResponse(rawQ));
 
-        const rawList = res.data?.questions || [];
-        const rawQ = rawList.length > 0 ? rawList[0] : (res.data?.question || res.data);
-        const parsedQ = parseQuestionFromResponse(rawQ);
+      const newSolutions = {};
+      parsedList.forEach((q, idx) => {
+        newSolutions[idx] = q.referenceSolution;
+      });
 
-        accumulated.push(parsedQ);
-        newSolutions[accumulated.length - 1] = parsedQ.referenceSolution;
-
-        // Update state in real-time as each question finishes
-        setQuestions([...accumulated]);
-        setSolutions({ ...newSolutions });
-      }
-      setProgressMsg("");
+      setQuestions(parsedList);
+      setSolutions(newSolutions);
     } catch (err) {
       console.error("AI question generation error:", err);
-      alert(err?.response?.data?.message || "AI single question generation failed. You can add or retry questions individually.");
+      alert(err?.response?.data?.message || "AI problem synthesis failed. Please retry.");
     } finally {
       setLoading(false);
       setProgressMsg("");
@@ -228,7 +227,7 @@ export default function GenerateCodingAIQuestions() {
     setQuestions(updated);
   }
 
-  async function save() {
+  async function save(publishImmediately = false) {
     if (questions.length === 0) {
       alert("Please generate at least one coding problem before saving.");
       return;
@@ -244,22 +243,29 @@ export default function GenerateCodingAIQuestions() {
 
     try {
       setSaving(true);
-      for (let q of questions) {
-        await Client.post(`/admin/exams/${examId}/coding-questions`, {
-          title: q.title,
-          description: q.description,
-          difficulty: q.difficulty,
-          allowedLanguage: q.allowedLanguage || "JAVA",
-          testCases: q.testCases.map((tc) => ({
-            input: normalizeText(tc.input),
-            expectedOutput: normalizeText(tc.expectedOutput || tc.output).trim(),
-            sample: tc.sample !== false
-          }))
-        });
-      }
+      const payloadList = questions.map((q) => ({
+        title: q.title,
+        description: q.description,
+        difficulty: q.difficulty,
+        allowedLanguage: q.allowedLanguage || "JAVA",
+        testCases: q.testCases.map((tc) => ({
+          input: normalizeText(tc.input),
+          expectedOutput: normalizeText(tc.expectedOutput || tc.output).trim(),
+          sample: tc.sample !== false
+        }))
+      }));
 
-      alert("All AI coding problems and testcases saved successfully!");
-      navigate(`/admin/exams/${examId}/coding-manual`);
+      // Single atomic batch save endpoint
+      await Client.post(`/admin/exams/${examId}/coding-questions/batch`, payloadList);
+
+      if (publishImmediately) {
+        await Client.post(`/admin/exams/${examId}/questions/Publish`);
+        alert("🎉 Coding examination saved and published successfully! Students can now access it during the scheduled window.");
+        navigate("/dashboard");
+      } else {
+        alert("All AI coding problems and testcases saved successfully!");
+        navigate(`/admin/exams/${examId}/coding-manual`);
+      }
     } catch (err) {
       console.error(err);
       alert(err?.response?.data?.message || "Failed to save coding questions.");
@@ -309,27 +315,72 @@ export default function GenerateCodingAIQuestions() {
           </div>
         )}
 
-        {/* Step-by-Step Generation Progress Banner */}
+        {/* Animated Adaptive Synthesis Engine Loading Card */}
         {loading && (
-          <div className="card" style={{ textAlign: "center", padding: "30px 20px", marginBottom: 24, border: "1px solid rgba(99, 102, 241, 0.3)", background: "rgba(15, 23, 42, 0.8)" }}>
-            <div className="hero-badge" style={{ color: "#818CF8", marginBottom: 12 }}>
-              Iterative Adaptive Synthesis Engine Active
+          <div
+            className="card"
+            style={{
+              textAlign: "center",
+              padding: "40px 24px",
+              marginBottom: 28,
+              border: "1px solid rgba(99, 102, 241, 0.35)",
+              background: "rgba(15, 23, 42, 0.95)",
+              borderRadius: "16px",
+              boxShadow: "0 20px 50px rgba(0, 0, 0, 0.6)",
+              position: "relative",
+              overflow: "hidden"
+            }}
+          >
+            {/* Ambient Background Glows */}
+            <div style={{ position: "absolute", width: "250px", height: "250px", borderRadius: "50%", background: "radial-gradient(circle, rgba(99, 102, 241, 0.2) 0%, transparent 70%)", top: "-20%", left: "10%", filter: "blur(40px)", pointerEvents: "none" }} />
+            <div style={{ position: "absolute", width: "250px", height: "250px", borderRadius: "50%", background: "radial-gradient(circle, rgba(16, 185, 129, 0.15) 0%, transparent 70%)", bottom: "-20%", right: "10%", filter: "blur(40px)", pointerEvents: "none" }} />
+
+            {/* Spinning Dual Orb */}
+            <div style={{ position: "relative", width: "68px", height: "68px", margin: "0 auto 20px" }}>
+              <div style={{ position: "absolute", inset: "-4px", borderRadius: "50%", border: "2px solid rgba(99, 102, 241, 0.4)", animation: "spin 8s linear infinite" }} />
+              <div style={{ position: "absolute", inset: "-10px", borderRadius: "50%", border: "2px dashed rgba(52, 211, 153, 0.4)", animation: "spin-reverse 12s linear infinite" }} />
+              <div style={{ width: "100%", height: "100%", borderRadius: "50%", background: "linear-gradient(135deg, rgba(99, 102, 241, 0.3) 0%, rgba(16, 185, 129, 0.3) 100%)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "28px", boxShadow: "0 0 20px rgba(99, 102, 241, 0.35)" }}>
+                ⚡
+              </div>
             </div>
-            <h3 style={{ fontSize: "1.1rem", color: "#F8FAFC", marginBottom: 8 }}>
-              {progressMsg || `Synthesizing Challenge ${currentStep} of ${totalSteps}...`}
+
+            <h3 style={{ fontSize: "1.3rem", fontWeight: 800, color: "#F8FAFC", margin: "0 0 8px" }}>
+              Synthesizing Algorithmic Challenges
             </h3>
-            <p style={{ fontSize: "0.85rem", color: "#94A3B8", maxWidth: 580, margin: "0 auto 16px" }}>
-              Generating problem statement, input/output specifications, 5 calibrated test cases (Sample, Boundary, Scale Stress N=25,000, Defect Trap), and standalone Java reference solution.
+            <p style={{ color: "#94A3B8", fontSize: "0.88rem", maxWidth: 540, margin: "0 auto 24px", lineHeight: "1.6" }}>
+              AlgoCortex Cognitive Engine is synthesizing {totalSteps} challenges calibrated with 5 deterministic test cases (Sample, Boundary, Scale Stress N=25,000, Defect Trap) and executable Java reference solutions.
             </p>
-            <div style={{ width: "100%", maxWidth: 400, height: 6, background: "rgba(255,255,255,0.08)", borderRadius: 3, margin: "0 auto", overflow: "hidden" }}>
-              <div
-                style={{
-                  height: "100%",
-                  width: totalSteps > 0 ? `${(currentStep / totalSteps) * 100}%` : "0%",
-                  background: "linear-gradient(90deg, #6366F1, #34D399)",
-                  transition: "width 0.4s ease"
-                }}
-              />
+
+            {/* Stepper Checklist */}
+            <div style={{ maxWidth: 460, margin: "0 auto 20px", textAlign: "left", background: "rgba(0, 0, 0, 0.4)", borderRadius: "10px", padding: "14px 18px", border: "1px solid rgba(255, 255, 255, 0.08)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "10px" }}>
+                <div style={{ width: "20px", height: "20px", borderRadius: "50%", background: "#10B981", color: "#FFFFFF", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", fontWeight: "bold" }}>✓</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: "12px", fontWeight: 600, color: "#F1F5F9" }}>Blueprint & Competency Profiling</div>
+                  <div style={{ fontSize: "11px", color: "#64748B" }}>{planningBrief?.topic} · {planningBrief?.pattern || "Core Pattern"}</div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "10px" }}>
+                <div style={{ width: "20px", height: "20px", borderRadius: "50%", background: "#6366F1", color: "#FFFFFF", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", fontWeight: "bold" }}>⏳</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: "12px", fontWeight: 600, color: "#818CF8" }}>Sequential Multi-Problem Synthesis</div>
+                  <div style={{ fontSize: "11px", color: "#94A3B8" }}>Groq AI generating Warmup → Core → Inoculation challenges</div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div style={{ width: "20px", height: "20px", borderRadius: "50%", background: "rgba(255, 255, 255, 0.1)", color: "#94A3B8", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px" }}>⚙️</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: "12px", fontWeight: 600, color: "#94A3B8" }}>Native Sandbox Verification</div>
+                  <div style={{ fontSize: "11px", color: "#64748B" }}>Compiling canonical code & verifying N=25,000 scale stress tests</div>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ fontSize: "12px", color: "#34D399", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
+              <span style={{ display: "inline-block", width: "8px", height: "8px", borderRadius: "50%", background: "#34D399", animation: "pulse 1.5s infinite" }} />
+              Please wait 15–30 seconds for physical sandbox compilation & test verification...
             </div>
           </div>
         )}
@@ -347,24 +398,34 @@ export default function GenerateCodingAIQuestions() {
                 </span>
               </div>
 
-              <div style={{ display: "flex", gap: 10 }}>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <button
                   type="button"
                   className="secondary-btn"
                   onClick={addAnotherQuestion}
-                  disabled={loading || addingSingle}
+                  disabled={loading || addingSingle || saving}
                   style={{ fontSize: "0.85rem", padding: "8px 14px" }}
                 >
-                  {addingSingle ? "Generating 1 More..." : "+ Generate 1 More Problem with AI"}
+                  {addingSingle ? "Generating 1 More..." : "+ Generate 1 More Problem"}
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => save(false)}
+                  disabled={saving || loading}
+                  style={{ fontSize: "0.85rem", padding: "8px 14px" }}
+                >
+                  {saving ? "Saving Draft..." : "Save Draft"}
                 </button>
 
                 <button
                   className="submit-btn"
-                  onClick={save}
+                  onClick={() => save(true)}
                   disabled={saving || loading}
-                  style={{ fontSize: "0.85rem", padding: "8px 18px" }}
+                  style={{ fontSize: "0.85rem", padding: "8px 18px", background: "linear-gradient(135deg, #10B981, #059669)", border: "none" }}
                 >
-                  {saving ? "Saving All Problems..." : "✓ Approve & Save All Problems"}
+                  {saving ? "Saving & Publishing..." : "✓ Save & Publish Exam"}
                 </button>
               </div>
             </div>
@@ -543,11 +604,11 @@ export default function GenerateCodingAIQuestions() {
                             </button>
                           </div>
                           <span className="label" style={{ fontSize: "11px", color: "#94A3B8", display: "block", marginBottom: 2 }}>Input (stdin)</span>
-                          <pre style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "11px", margin: "0 0 6px", background: "rgba(0,0,0,0.3)", padding: 6, borderRadius: 4 }}>
-                            {t.input !== "" ? t.input : "(empty)"}
+                          <pre style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "11px", margin: "0 0 6px", background: "rgba(0,0,0,0.3)", padding: 6, borderRadius: 4, maxHeight: 110, overflowY: "auto" }}>
+                            {formatTestCaseInputPreview(t.input)}
                           </pre>
                           <span className="label" style={{ fontSize: "11px", color: "#94A3B8", display: "block", marginBottom: 2 }}>Expected Output (stdout)</span>
-                          <pre style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "11px", margin: 0, background: "rgba(0,0,0,0.3)", padding: 6, borderRadius: 4, color: "#34D399" }}>
+                          <pre style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "11px", margin: 0, background: "rgba(0,0,0,0.3)", padding: 6, borderRadius: 4, color: "#34D399", maxHeight: 110, overflowY: "auto" }}>
                             {t.expectedOutput || t.output || ""}
                           </pre>
                         </div>

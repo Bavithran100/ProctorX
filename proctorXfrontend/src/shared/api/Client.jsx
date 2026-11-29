@@ -37,7 +37,7 @@ const Client = axios.create({
   withCredentials: true,
   xsrfCookieName: "XSRF-TOKEN",
   xsrfHeaderName: "X-XSRF-TOKEN",
-  timeout: 35000
+  timeout: 120000
 });
 
 /**

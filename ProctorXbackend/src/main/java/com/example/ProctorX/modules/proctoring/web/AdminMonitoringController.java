@@ -13,17 +13,18 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/monitor")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN', 'COORDINATOR')")
+@PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
 public class AdminMonitoringController {
 
     private final AdminMonitoringService monitoringService;
     private final MalPracticeQueryService queryService;
     private final com.example.ProctorX.Service.AuthService authService;
+    private final com.example.ProctorX.Service.Impl.TenantAccessService tenantAccessService;
 
     @GetMapping("/live-sessions")
     public ResponseEntity<?> liveSessions(org.springframework.security.core.Authentication auth) {
         var currentUser = auth != null ? authService.getCurrentUser(auth) : null;
-        if (currentUser != null && currentUser.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(currentUser.getApproved())) {
+        if (currentUser != null && !tenantAccessService.isStaffAccountApproved(currentUser)) {
             return ResponseEntity.status(403).body(java.util.Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         return ResponseEntity.ok(
@@ -34,7 +35,7 @@ public class AdminMonitoringController {
     @GetMapping("/exam-history")
     public ResponseEntity<?> examHistory(org.springframework.security.core.Authentication auth) {
         var currentUser = auth != null ? authService.getCurrentUser(auth) : null;
-        if (currentUser != null && currentUser.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(currentUser.getApproved())) {
+        if (currentUser != null && !tenantAccessService.isStaffAccountApproved(currentUser)) {
             return ResponseEntity.status(403).body(java.util.Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
         return ResponseEntity.ok(
@@ -44,10 +45,19 @@ public class AdminMonitoringController {
 
     @GetMapping("/{sessionId}/malpractice")
     public ResponseEntity<?> getMalpracticeLogs(
-            @PathVariable Long sessionId
+            @PathVariable Long sessionId,
+            org.springframework.security.core.Authentication auth
     ) {
-        return ResponseEntity.ok(
-                queryService.getLogsBySession(sessionId)
-        );
+        var currentUser = auth != null ? authService.getCurrentUser(auth) : null;
+        if (currentUser != null && !tenantAccessService.isStaffAccountApproved(currentUser)) {
+            return ResponseEntity.status(403).body(java.util.Map.of("message", "ACCOUNT_NOT_APPROVED"));
+        }
+        try {
+            return ResponseEntity.ok(
+                    queryService.getLogsBySession(sessionId, currentUser)
+            );
+        } catch (SecurityException se) {
+            return ResponseEntity.status(403).body(java.util.Map.of("message", se.getMessage()));
+        }
     }
 }

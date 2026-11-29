@@ -24,6 +24,7 @@ public class CodingExamConroller {
     private final ExamRepository examRepository;
     private final AuthService authService;
     private final ExamSessionService examSessionService;
+    private final com.example.ProctorX.Service.Impl.TenantAccessService tenantAccessService;
     @GetMapping("/{examId}/coding-questions")
     public ResponseEntity<?> getCodingQuestions(
             @PathVariable Long examId,
@@ -33,10 +34,14 @@ public class CodingExamConroller {
 
         ExamEntity exam = examRepository.findById(examId)
                 .orElseThrow();
+        var student = authService.getCurrentUser(authentication);
+        if (!tenantAccessService.canStudentAccessExam(student, exam)) {
+            return ResponseEntity.status(403).body("EXAM_NOT_ASSIGNED_TO_YOUR_COORDINATOR");
+        }
 
         if (!virtual) {
             try {
-                examSessionService.requireActiveSession(exam, authService.getCurrentUser(authentication));
+                examSessionService.requireActiveSession(exam, student);
             } catch (IllegalStateException exception) {
                 return ResponseEntity.status(403).body("Exam session is not active");
             }

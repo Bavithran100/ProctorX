@@ -226,8 +226,8 @@ public class OrganizationController {
         org.setSubscriptionExpiresAt(LocalDateTime.now().plusMonths(1));
         organizationRepository.save(org);
 
-        // Activate Admin Account
-        user.setApproved(true);
+        // Activate Admin Account - payment confirmed active, pending Super Admin verification
+        user.setApproved(false);
         user.setPaymentStatus("ACTIVE");
         user.setSubscriptionPlan(plan);
         user.setMaxCoordinatorsQuota(maxCoords);
@@ -281,7 +281,9 @@ public class OrganizationController {
                         "id", admin.getId(),
                         "name", admin.getName(),
                         "email", admin.getEmail(),
-                        "designation", admin.getDesignation() != null ? admin.getDesignation() : "College Administrator"
+                        "designation", admin.getDesignation() != null ? admin.getDesignation() : "College Administrator",
+                        "approved", Boolean.TRUE.equals(admin.getApproved()),
+                        "paymentStatus", admin.getPaymentStatus() != null ? admin.getPaymentStatus() : "PENDING"
                 ));
             }
 
@@ -365,6 +367,39 @@ public class OrganizationController {
                 "success", true,
                 "isLocked", newLockedState,
                 "message", newLockedState ? "Organization locked. All member access suspended." : "Organization unlocked. Member access restored."
+        ));
+    }
+
+    // ==========================================
+    // 6b. SUPER ADMIN: Approve College Administrator
+    // ==========================================
+    @PutMapping("/super-admin/organizations/{id}/approve-admin")
+    @Transactional
+    public ResponseEntity<?> approveCollegeAdmin(@PathVariable Long id, Authentication authentication) {
+        AuthEntity user = authService.getCurrentUser(authentication);
+        if (user == null || (user.getRole() != AuthEntity.Role.SUPER_ADMIN && user.getRole() != AuthEntity.Role.ADMIN)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "Super Administrator access required."));
+        }
+
+        OrganizationEntity org = organizationRepository.findById(id).orElse(null);
+        if (org == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Organization not found."));
+        }
+
+        AuthEntity admin = authRepository.findById(org.getCollegeAdminId()).orElse(null);
+        if (admin == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "College Administrator not found for this organization."));
+        }
+
+        admin.setApproved(true);
+        admin.setCollegeAdminApproved(true);
+        authRepository.save(admin);
+
+        log.info("✓ Super Admin {} approved College Administrator '{}' (id: {}) for organization '{}'", user.getEmail(), admin.getEmail(), admin.getId(), org.getName());
+
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "message", "College Administrator " + admin.getName() + " verified and granted full campus administration privileges."
         ));
     }
 

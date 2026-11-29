@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useSelector } from "react-redux";
 import Client from "../../shared/api/Client";
 import AppShell from "../../shared/components/AppShell";
 import "../../AdminMonitoring.css";
@@ -45,6 +46,16 @@ export default function Results() {
 
   const results = data.results || [];
   const student = data.student;
+  const authUser = useSelector((state) => state.auth?.user);
+  const authApproved = useSelector((state) => state.auth?.approved);
+  const isCandidateVerified = Boolean(
+    data.student?.isVerified ||
+    data.student?.collegeAdminApproved ||
+    data.student?.approved ||
+    authUser?.isVerified ||
+    authUser?.approved ||
+    authApproved
+  );
 
   // Filtered results
   const filteredResults = useMemo(() => {
@@ -119,9 +130,15 @@ export default function Results() {
                         @{student.username}
                       </span>
                     )}
-                    <span className="status-chip approved" style={{ fontSize: "0.75rem" }}>
-                      ✓ Verified Candidate
-                    </span>
+                    {isCandidateVerified ? (
+                      <span className="status-chip approved" style={{ fontSize: "0.75rem" }}>
+                        ✓ Verified Candidate
+                      </span>
+                    ) : (
+                      <span className="status-chip pending" style={{ fontSize: "0.75rem", background: "rgba(245, 158, 11, 0.15)", color: "#FBBF24", borderColor: "rgba(245, 158, 11, 0.4)" }}>
+                        ⏳ Pending Institutional Verification
+                      </span>
+                    )}
                   </div>
 
                   <p style={{ margin: "4px 0 0", fontSize: "0.85rem", color: "var(--text-secondary)" }}>

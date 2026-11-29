@@ -44,12 +44,29 @@ export default function ActiveExamGuard({
   children
 }) {
   const navigate = useNavigate();
-  const tabIdRef = useRef(`tab_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`);
+
+  const getTabId = () => {
+    if (typeof window === "undefined") return "tab_server";
+    try {
+      const key = `proctorx_tab_id_${examId || "global"}`;
+      let id = sessionStorage.getItem(key);
+      if (!id) {
+        id = `tab_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+        sessionStorage.setItem(key, id);
+      }
+      return id;
+    } catch {
+      return `tab_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    }
+  };
+
+  const tabIdRef = useRef(getTabId());
 
   // Synchronous first-frame check: If an active lock exists in another tab, block immediately!
   const [blockedBy, setBlockedBy] = useState(() => {
+    const currentTabId = tabIdRef.current;
     const existing = getGlobalActiveExamLock();
-    if (existing && existing.tabId !== tabIdRef.current) {
+    if (existing && existing.tabId !== currentTabId) {
       return existing;
     }
     return null;

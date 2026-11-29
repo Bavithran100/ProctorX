@@ -14,11 +14,12 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/admin/actions")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN', 'COORDINATOR')")
+@PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'COLLEGE_ADMIN', 'COORDINATOR')")
 public class AdminActionController {
 
     private final AdminActionService actionService;
     private final AuthService authService;
+    private final com.example.ProctorX.Service.Impl.TenantAccessService tenantAccessService;
 
     @PostMapping("/{sessionId}")
     public ResponseEntity<?> takeAction(
@@ -28,21 +29,25 @@ public class AdminActionController {
             Authentication authentication
     ) {
         AuthEntity admin = authService.getCurrentUser(authentication);
-        if (admin.getRole() != AuthEntity.Role.ADMIN && Boolean.FALSE.equals(admin.getApproved())) {
+        if (!tenantAccessService.isStaffAccountApproved(admin)) {
             return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
 
-        AdminActionEntity.ActionType actionType =
-                AdminActionEntity.ActionType.valueOf(action);
+        try {
+            AdminActionEntity.ActionType actionType =
+                    AdminActionEntity.ActionType.valueOf(action);
 
-        actionService.performAction(
-                sessionId,
-                admin,
-                actionType,
-                remark
-        );
+            actionService.performAction(
+                    sessionId,
+                    admin,
+                    actionType,
+                    remark
+            );
 
-        return ResponseEntity.ok(java.util.Map.of("message", "Action performed successfully"));
+            return ResponseEntity.ok(java.util.Map.of("message", "Action performed successfully"));
+        } catch (SecurityException se) {
+            return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", se.getMessage()));
+        }
     }
 
     @PostMapping("/{sessionId}/revoke")
@@ -52,11 +57,15 @@ public class AdminActionController {
             Authentication authentication
     ) {
         AuthEntity admin = authService.getCurrentUser(authentication);
-        if (admin.getRole() != AuthEntity.Role.ADMIN && Boolean.FALSE.equals(admin.getApproved())) {
+        if (!tenantAccessService.isStaffAccountApproved(admin)) {
             return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
-        actionService.revokeSubmission(sessionId, admin, remark);
-        return ResponseEntity.ok(java.util.Map.of("message", "Submission revoked and candidate attempt reopened successfully"));
+        try {
+            actionService.revokeSubmission(sessionId, admin, remark);
+            return ResponseEntity.ok(java.util.Map.of("message", "Submission revoked and candidate attempt reopened successfully"));
+        } catch (SecurityException se) {
+            return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", se.getMessage()));
+        }
     }
 
     @PostMapping("/{sessionId}/reset")
@@ -66,11 +75,15 @@ public class AdminActionController {
             Authentication authentication
     ) {
         AuthEntity admin = authService.getCurrentUser(authentication);
-        if (admin.getRole() != AuthEntity.Role.ADMIN && Boolean.FALSE.equals(admin.getApproved())) {
+        if (!tenantAccessService.isStaffAccountApproved(admin)) {
             return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
-        actionService.resetAttempt(sessionId, admin, remark);
-        return ResponseEntity.ok(java.util.Map.of("message", "Candidate exam attempt has been fully reset with fresh timing"));
+        try {
+            actionService.resetAttempt(sessionId, admin, remark);
+            return ResponseEntity.ok(java.util.Map.of("message", "Candidate exam attempt has been fully reset with fresh timing"));
+        } catch (SecurityException se) {
+            return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", se.getMessage()));
+        }
     }
 
     @PostMapping("/exam/{examId}/student/{studentId}/reset")
@@ -81,11 +94,15 @@ public class AdminActionController {
             Authentication authentication
     ) {
         AuthEntity admin = authService.getCurrentUser(authentication);
-        if (admin.getRole() != AuthEntity.Role.ADMIN && Boolean.FALSE.equals(admin.getApproved())) {
+        if (!tenantAccessService.isStaffAccountApproved(admin)) {
             return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", "ACCOUNT_NOT_APPROVED"));
         }
-        actionService.resetStudentAttempt(examId, studentId, admin, remark);
-        return ResponseEntity.ok(java.util.Map.of("message", "Candidate exam attempt has been fully reset with fresh timing"));
+        try {
+            actionService.resetStudentAttempt(examId, studentId, admin, remark);
+            return ResponseEntity.ok(java.util.Map.of("message", "Candidate exam attempt has been fully reset with fresh timing"));
+        } catch (SecurityException se) {
+            return org.springframework.http.ResponseEntity.status(403).body(java.util.Map.of("message", se.getMessage()));
+        }
     }
 }
 

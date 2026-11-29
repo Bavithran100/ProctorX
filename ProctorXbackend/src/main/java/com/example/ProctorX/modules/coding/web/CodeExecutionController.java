@@ -5,6 +5,7 @@ import com.example.ProctorX.modules.coding.compiler.CodeExecutionResult;
 import com.example.ProctorX.modules.coding.compiler.CodeExecutionRouterService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -77,14 +78,15 @@ public class CodeExecutionController {
     }
 
     @PostMapping("/test/{providerName}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
     public ResponseEntity<?> testProvider(
             @PathVariable String providerName,
             @RequestBody(required = false) CodeExecutionRequest request,
             org.springframework.security.core.Authentication auth) {
         if (auth != null) {
             var user = authService.getCurrentUser(auth);
-            if (user != null && user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
-                return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+            if (user == null || (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.SUPER_ADMIN && user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN)) {
+                return ResponseEntity.status(403).body(Map.of("message", "SUPER_ADMIN_REQUIRED"));
             }
         }
         try {
@@ -133,11 +135,12 @@ public class CodeExecutionController {
     }
 
     @PostMapping("/priority-chain")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
     public ResponseEntity<?> setPriorityChain(@RequestBody Map<String, Object> body, org.springframework.security.core.Authentication auth) {
         if (auth != null) {
             var user = authService.getCurrentUser(auth);
-            if (user != null && user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
-                return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+            if (user == null || (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.SUPER_ADMIN && user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN)) {
+                return ResponseEntity.status(403).body(Map.of("message", "Only Super Admin can modify compiler settings."));
             }
         }
         Object chainObj = body != null ? body.get("priorityChain") : null;
@@ -154,11 +157,12 @@ public class CodeExecutionController {
     }
 
     @PostMapping("/primary-provider")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
     public ResponseEntity<?> setPrimaryProvider(@RequestBody Map<String, String> body, org.springframework.security.core.Authentication auth) {
         if (auth != null) {
             var user = authService.getCurrentUser(auth);
-            if (user != null && user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN && Boolean.FALSE.equals(user.getApproved())) {
-                return ResponseEntity.status(403).body(Map.of("message", "ACCOUNT_NOT_APPROVED"));
+            if (user == null || (user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.SUPER_ADMIN && user.getRole() != com.example.ProctorX.Entity.AuthEntity.Role.ADMIN)) {
+                return ResponseEntity.status(403).body(Map.of("message", "Only Super Admin can change the primary compiler."));
             }
         }
         String provider = body != null ? body.get("provider") : null;

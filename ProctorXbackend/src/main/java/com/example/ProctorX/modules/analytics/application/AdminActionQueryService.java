@@ -17,6 +17,7 @@ public class AdminActionQueryService {
 
     private final MalPracticeLogRepository logRepository;
     private final AdminActionRepository actionRepository;
+    private final TenantAccessService tenantAccessService;
 
     @Transactional(readOnly = true)
     public List<Map<String, Object>> getAllLogs() {
@@ -35,18 +36,8 @@ public class AdminActionQueryService {
 
         for (MalPracticeLogEntity log : logs) {
             ExamSessionEntity session = log.getSession();
-            if (currentUser != null && currentUser.getRole() == com.example.ProctorX.Entity.AuthEntity.Role.COORDINATOR) {
-                if (session == null || session.getExam() == null) continue;
-                var exam = session.getExam();
-                boolean matchCreatedBy = exam.getCreatedBy() != null && exam.getCreatedBy().equalsIgnoreCase(currentUser.getEmail());
-                boolean matchCoordName = exam.getCoordinatorName() != null && (
-                        exam.getCoordinatorName().equalsIgnoreCase(currentUser.getName()) ||
-                        (currentUser.getName() != null && !currentUser.getName().isBlank() && exam.getCoordinatorName().equalsIgnoreCase(currentUser.getName())) ||
-                        (currentUser.getEmail() != null && currentUser.getEmail().toLowerCase().startsWith(exam.getCoordinatorName().toLowerCase()))
-                );
-                if (!matchCreatedBy && !matchCoordName) {
-                    continue;
-                }
+            if (currentUser != null && (session == null || !tenantAccessService.canAccessSession(currentUser, session))) {
+                continue;
             }
 
             Map<String, Object> map = new HashMap<>();
@@ -103,18 +94,8 @@ public class AdminActionQueryService {
 
         for (AdminActionEntity a : actions) {
             ExamSessionEntity session = a.getSession();
-            if (currentUser != null && currentUser.getRole() == com.example.ProctorX.Entity.AuthEntity.Role.COORDINATOR) {
-                if (session == null || session.getExam() == null) continue;
-                var exam = session.getExam();
-                boolean matchCreatedBy = exam.getCreatedBy() != null && exam.getCreatedBy().equalsIgnoreCase(currentUser.getEmail());
-                boolean matchCoordName = exam.getCoordinatorName() != null && (
-                        exam.getCoordinatorName().equalsIgnoreCase(currentUser.getName()) ||
-                        (currentUser.getName() != null && !currentUser.getName().isBlank() && exam.getCoordinatorName().equalsIgnoreCase(currentUser.getName())) ||
-                        (currentUser.getEmail() != null && currentUser.getEmail().toLowerCase().startsWith(exam.getCoordinatorName().toLowerCase()))
-                );
-                if (!matchCreatedBy && !matchCoordName) {
-                    continue;
-                }
+            if (currentUser != null && (session == null || !tenantAccessService.canAccessSession(currentUser, session))) {
+                continue;
             }
 
             Map<String, Object> map = new HashMap<>();

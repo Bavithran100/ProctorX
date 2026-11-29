@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { useSelector } from "react-redux";
 import Client from "../../shared/api/Client";
 import AppShell from "../../shared/components/AppShell";
 import "../../AdminMonitoring.css";
 import "../../App.css";
 
-const isAttending = (status) => status === "ACTIVE";
+const isAttending = (status) => status === "ACTIVE" || status === "WAITING";
 
 export default function AdminLiveMonitor() {
+  const role = useSelector((state) => state.auth.role);
+  const isSuperAdmin = role === "SUPER_ADMIN" || role === "ADMIN";
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedExamId, setSelectedExamId] = useState(null);
+  const [collegeFilter, setCollegeFilter] = useState("ALL");
   const [lastRefreshed, setLastRefreshed] = useState(new Date());
   const [candidateSearch, setCandidateSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -35,19 +39,32 @@ export default function AdminLiveMonitor() {
     return () => clearInterval(interval);
   }, []);
 
+  const collegeOptions = useMemo(() => {
+    const names = new Set();
+    sessions.forEach((s) => {
+      const label = s.organizationName || s.institution;
+      if (label) names.add(label);
+    });
+    return [...names].sort();
+  }, [sessions]);
+
   const exams = useMemo(() => {
     const grouped = new Map();
-    sessions.forEach((session) => {
-      if (!grouped.has(session.examId)) {
-        grouped.set(session.examId, {
-          id: session.examId,
-          title: session.examTitle,
-          coordinatorName: session.coordinatorName,
-          sessions: []
-        });
-      }
-      grouped.get(session.examId).sessions.push(session);
-    });
+    sessions
+      .filter((s) => collegeFilter === "ALL" || (s.organizationName || s.institution) === collegeFilter)
+      .forEach((session) => {
+        if (!grouped.has(session.examId)) {
+          grouped.set(session.examId, {
+            id: session.examId,
+            title: session.examTitle,
+            coordinatorName: session.coordinatorName,
+            organizationName: session.organizationName || session.institution,
+            orgCode: session.orgCode,
+            sessions: []
+          });
+        }
+        grouped.get(session.examId).sessions.push(session);
+      });
 
     return [...grouped.values()]
       .map((exam) => ({
@@ -58,7 +75,7 @@ export default function AdminLiveMonitor() {
         videoRisk: exam.sessions.reduce((sum, session) => sum + (session.videoRiskCount || 0), 0)
       }))
       .sort((a, b) => b.attending - a.attending || a.title.localeCompare(b.title));
-  }, [sessions]);
+  }, [sessions, collegeFilter]);
 
   const selectedExam =
     exams.find((exam) => exam.id === selectedExamId) ||
@@ -163,9 +180,30 @@ export default function AdminLiveMonitor() {
               <h3>Active Live Examination Rounds</h3>
               <span>{exams.length} rounds with live candidate activity · Refreshed {lastRefreshed.toLocaleTimeString()}</span>
             </div>
-            <span className="system-telemetry-badge">
-              <span className="telemetry-pulse-dot" /> Auto-Polling 5s
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              {isSuperAdmin && collegeOptions.length > 0 && (
+                <select
+                  value={collegeFilter}
+                  onChange={(e) => setCollegeFilter(e.target.value)}
+                  style={{
+                    padding: "6px 12px",
+                    fontSize: "0.82rem",
+                    background: "var(--bg-surface-2)",
+                    border: "1px solid var(--border-medium)",
+                    borderRadius: "var(--radius-md)",
+                    color: "var(--text-primary)"
+                  }}
+                >
+                  <option value="ALL">All Colleges ({collegeOptions.length})</option>
+                  {collegeOptions.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              )}
+              <span className="system-telemetry-badge">
+                <span className="telemetry-pulse-dot" /> Auto-Polling 5s
+              </span>
+            </div>
           </div>
 
           {loading ? (
@@ -190,6 +228,12 @@ export default function AdminLiveMonitor() {
                   onClick={() => setSelectedExamId(exam.id)}
                 >
                   <span className="exam-card-title">{exam.title}</span>
+                  {(exam.organizationName || exam.coordinatorName) && (
+                    <span style={{ fontSize: "0.74rem", color: "var(--text-muted)", display: "block", marginBottom: 4 }}>
+                      {exam.organizationName ? `${exam.organizationName}${exam.orgCode ? ` [${exam.orgCode}]` : ""} · ` : ""}
+                      {exam.coordinatorName || "Coordinator"}
+                    </span>
+                  )}
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span style={{ color: "#34D399" }}><b>{exam.attending}</b> live attending</span>
                     <span><b>{exam.inactive}</b> halted/inactive</span>
