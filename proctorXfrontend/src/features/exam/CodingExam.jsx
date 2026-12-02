@@ -400,14 +400,14 @@ export default function CodingExam() {
       try {
         let qList = [];
         if (isVirtual) {
-          const startResponse = await Client.get(`/student/exams/${examId}/virtual-start`);
+          const startResponse = await Client.post(`/student/exams/${examId}/virtual-start`);
           const questionsResponse = await Client.get(`/student/exams/${examId}/coding-questions?virtual=true`);
           qList = questionsResponse.data || [];
           setExam(startResponse.data.exam);
           setRemainingSeconds(startResponse.data.remainingSeconds);
           setQuestions(qList);
         } else {
-          const startResponse = await Client.get(`/student/exams/${examId}/start`);
+          const startResponse = await Client.post(`/student/exams/${examId}/start`);
           const questionsResponse = await Client.get(`/student/exams/${examId}/coding-questions`);
           qList = questionsResponse.data || [];
           setExam(startResponse.data.exam);

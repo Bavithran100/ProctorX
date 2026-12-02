@@ -118,7 +118,7 @@ public class StudentExamController {
         return ResponseEntity.ok(studentExamService.getMissedExams(student));
     }
 
-    @GetMapping("/{examId}/virtual-start")
+    @PostMapping("/{examId}/virtual-start")
     public ResponseEntity<?> startVirtualContest(@PathVariable Long examId, Authentication authentication) {
         if (authentication == null) {
             return ResponseEntity.status(401).build();
@@ -190,7 +190,7 @@ public class StudentExamController {
         return ResponseEntity.ok(studentExamService.getUpcomingExams(student));
     }
 
-    @GetMapping("/{examId}/eligibility")
+    @PostMapping("/{examId}/eligibility")
     public ResponseEntity<?> examEligibility(@PathVariable Long examId, Authentication authentication) {
         try {
             AuthEntity student = authService.getCurrentUser(authentication);
@@ -260,7 +260,7 @@ public class StudentExamController {
     }
 
     // START EXAM
-    @GetMapping("/{examId}/start")
+    @PostMapping("/{examId}/start")
     public ResponseEntity<?> startExam(
             @PathVariable Long examId,
             Authentication authentication

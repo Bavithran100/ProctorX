@@ -147,7 +147,7 @@ export default function ExamSecurityGate() {
       setExamType("CODING");
       setExamTitle(`${topicParam} Adaptive AI Training Session`);
     } else if (isVirtual) {
-      Client.get(`/student/exams/${examId}/virtual-start`)
+      Client.post(`/student/exams/${examId}/virtual-start`)
         .then((response) => {
           const exam = response.data.exam;
           setExamType(exam.examType);
@@ -159,7 +159,7 @@ export default function ExamSecurityGate() {
           navigate("/exams/today");
         });
     } else {
-      Client.get(`/student/exams/${examId}/eligibility`)
+      Client.post(`/student/exams/${examId}/eligibility`)
         .then((response) => {
           setExamType(response.data.examType);
           setExamTitle(response.data.title || "Examination");

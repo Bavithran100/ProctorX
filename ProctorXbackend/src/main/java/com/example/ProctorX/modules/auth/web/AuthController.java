@@ -395,6 +395,11 @@ public class AuthController {
                     )
             );
 
+            // Prevent session fixation by rotating JSESSIONID after authentication
+            if (httpRequest.getSession(false) != null) {
+                httpRequest.changeSessionId();
+            }
+
             // Explicitly set in security context and save to HTTP session repository
             SecurityContext context = SecurityContextHolder.createEmptyContext();
             context.setAuthentication(authentication);

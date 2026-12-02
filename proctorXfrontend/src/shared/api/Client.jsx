@@ -1,12 +1,16 @@
 import axios from "axios";
 import store from "../state/Store";
 import { logout } from "../state/AuthSlice";
+import { getCookie, formatApiError } from "../utils/apiUtils";
 
+// Pure in-memory CSRF token (never persisted to localStorage/sessionStorage or read from cookies)
 let memoryCsrfToken = null;
+let csrfRefreshPromise = null;
 
 /**
- * Single source of truth environment configuration
- * In production on Vercel, relative '/api' proxies via vercel.json to Render (same-origin, 0 CORS issues).
+ * Single source of truth environment configuration.
+ * In production on Vercel, leaving VITE_API_BASE_URL unset routes relative '/api' through vercel.json
+ * to Render as same-origin, allowing HttpOnly SameSite=Lax session cookies.
  */
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ||
@@ -26,8 +30,11 @@ export const FRONTEND_URL = (
   (typeof window !== "undefined" ? window.location.origin : "http://localhost:5173")
 ).replace(/\/+$/, "");
 
-import { getCookie, formatApiError } from "../utils/apiUtils";
 export { getCookie, formatApiError };
+
+export function clearCsrfToken() {
+  memoryCsrfToken = null;
+}
 
 const Client = axios.create({
   baseURL: API_BASE_URL,
@@ -35,40 +42,50 @@ const Client = axios.create({
     "Content-Type": "application/json"
   },
   withCredentials: true,
-  xsrfCookieName: "XSRF-TOKEN",
-  xsrfHeaderName: "X-XSRF-TOKEN",
   timeout: 120000
 });
 
 /**
- * Proactively fetch a fresh CSRF token from the backend.
+ * Fetch a fresh CSRF token bound to the HttpOnly JSESSIONID cookie and store it strictly in JS memory.
+ * Concurrent calls coalesce onto a single GET /api/auth/csrf request.
  */
-export async function fetchCsrfToken() {
-  try {
-    const response = await Client.get("/auth/csrf");
-    if (response.data?.token) {
-      memoryCsrfToken = response.data.token;
-      return memoryCsrfToken;
-    }
-  } catch (error) {
-    console.warn("Unable to fetch CSRF token proactively:", error);
+export async function fetchCsrfToken(timeout = 4000) {
+  if (csrfRefreshPromise) {
+    return csrfRefreshPromise;
   }
-  const cookieToken = getCookie("XSRF-TOKEN");
-  if (cookieToken) memoryCsrfToken = cookieToken;
-  return cookieToken;
+
+  csrfRefreshPromise = (async () => {
+    try {
+      const response = await Client.get("/auth/csrf", { timeout });
+      if (response.data?.token) {
+        memoryCsrfToken = response.data.token;
+        return memoryCsrfToken;
+      }
+    } catch (error) {
+      console.warn("Unable to fetch CSRF token:", error);
+    } finally {
+      csrfRefreshPromise = null;
+    }
+    return memoryCsrfToken;
+  })();
+
+  return csrfRefreshPromise;
 }
 
 // ==========================================
-// REQUEST INTERCEPTOR (CSRF Token Attachment)
+// REQUEST INTERCEPTOR (Memory CSRF Attachment)
 // ==========================================
 Client.interceptors.request.use(
-  (config) => {
-    // Attach CSRF token for mutating requests
+  async (config) => {
     const method = config.method ? config.method.toUpperCase() : "GET";
-    if (["POST", "PUT", "DELETE", "PATCH"].includes(method)) {
-      const xsrfToken = memoryCsrfToken || getCookie("XSRF-TOKEN");
-      if (xsrfToken) {
-        config.headers["X-XSRF-TOKEN"] = xsrfToken;
+    const url = config.url || "";
+    if (["POST", "PUT", "DELETE", "PATCH"].includes(method) && !url.includes("/auth/csrf")) {
+      if (!memoryCsrfToken) {
+        await fetchCsrfToken();
+      }
+      if (memoryCsrfToken) {
+        config.headers = config.headers || {};
+        config.headers["X-XSRF-TOKEN"] = memoryCsrfToken;
       }
     }
     return config;
@@ -77,10 +94,20 @@ Client.interceptors.request.use(
 );
 
 // ==========================================
-// RESPONSE INTERCEPTOR (401, 403 & Error Diagnostics)
+// RESPONSE INTERCEPTOR (401, 403 CSRF Recovery & Error Diagnostics)
 // ==========================================
 Client.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const url = response.config?.url || "";
+    if (url.includes("/Login")) {
+      // Session state changed; refresh CSRF token for subsequent mutations
+      clearCsrfToken();
+      fetchCsrfToken().catch(() => {});
+    } else if (url.includes("/auth/logout") || url.endsWith("/logout")) {
+      clearCsrfToken();
+    }
+    return response;
+  },
   async (error) => {
     const originalRequest = error.config;
     error.userMessage = formatApiError(error);
@@ -92,6 +119,7 @@ Client.interceptors.response.use(
 
     // 401 Unauthorized handling
     if (error.response?.status === 401) {
+      clearCsrfToken();
       const url = originalRequest?.url || "";
       const isPublicAuthCall =
         url.includes("/me") ||
@@ -122,18 +150,24 @@ Client.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // 403 Forbidden handling (CSRF Token Invalid / Expired retry)
+    // 403 Forbidden handling (CSRF Token Missing / Rotated / Expired -> regain via HttpOnly session & retry once)
     if (error.response?.status === 403 && originalRequest && !originalRequest._retry) {
-      const isCsrfError = error.response?.data?.message?.includes?.("CSRF") ||
-                          error.response?.data?.error?.includes?.("CSRF");
+      const data = error.response?.data;
+      const isCsrfError =
+        data?.error === "CSRF_INVALID" ||
+        data?.message?.includes?.("CSRF") ||
+        data?.error?.includes?.("CSRF");
+
       if (isCsrfError) {
         originalRequest._retry = true;
+        clearCsrfToken();
         try {
           const freshXsrfToken = await fetchCsrfToken();
           if (freshXsrfToken) {
+            originalRequest.headers = originalRequest.headers || {};
             originalRequest.headers["X-XSRF-TOKEN"] = freshXsrfToken;
+            return Client(originalRequest);
           }
-          return Client(originalRequest);
         } catch (retryError) {
           return Promise.reject(retryError);
         }
