@@ -111,12 +111,18 @@ public class AuthController {
     }
 
     @GetMapping("/auth/csrf")
-    public ResponseEntity<?> getCsrfToken(CsrfToken csrfToken) {
+    public ResponseEntity<?> getCsrfToken(HttpServletRequest request) {
+        // Never create an anonymous JSESSIONID for unauthenticated visitors without a session
+        if (request.getSession(false) == null) {
+            return ResponseEntity.ok(Map.of("active", false));
+        }
+        CsrfToken csrfToken = (CsrfToken) request.getAttribute(CsrfToken.class.getName());
         if (csrfToken == null) {
-            return ResponseEntity.ok(Map.of("message", "CSRF token not active"));
+            return ResponseEntity.ok(Map.of("active", false));
         }
         return ResponseEntity.ok(
                 Map.of(
+                        "active", true,
                         "token", csrfToken.getToken(),
                         "headerName", csrfToken.getHeaderName(),
                         "parameterName", csrfToken.getParameterName()
@@ -340,6 +346,64 @@ public class AuthController {
     @Autowired(required = false)
     private com.example.ProctorX.Config.RedisCacheService redisCacheService;
 
+    @Autowired(required = false)
+    private org.springframework.session.SessionRepository<?> sessionRepository;
+
+    private void revokeExistingSessionIfDifferent(Long userId, HttpServletRequest httpRequest) {
+        if (redisCacheService == null || userId == null) {
+            return;
+        }
+        String activeKey = "proctorx:user_active_session:" + userId;
+        String existingSessionId = redisCacheService.get(activeKey, String.class);
+        if (existingSessionId == null || existingSessionId.isBlank()) {
+            return;
+        }
+        HttpSession current = httpRequest.getSession(false);
+        boolean sameSession = current != null && existingSessionId.equals(current.getId());
+        if (!sameSession) {
+            if (sessionRepository != null) {
+                try {
+                    sessionRepository.deleteById(existingSessionId);
+                } catch (Exception ignored) {}
+            } else {
+                redisCacheService.delete("proctorx:session:sessions:" + existingSessionId);
+                redisCacheService.delete("proctorx:session:sessions:expires:" + existingSessionId);
+            }
+        }
+        redisCacheService.delete(activeKey);
+    }
+
+    private void establishAuthenticatedSession(
+            Authentication authentication,
+            AuthEntity user,
+            HttpServletRequest httpRequest,
+            HttpServletResponse httpResponse
+    ) {
+        // Rotate existing session ID (safe because revokeExistingSessionIfDifferent never deletes current session)
+        // or create a single fresh authenticated session if visitor had no pre-login session.
+        HttpSession session = httpRequest.getSession(false);
+        if (session != null) {
+            httpRequest.changeSessionId();
+        } else {
+            session = httpRequest.getSession(true);
+        }
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authentication);
+        SecurityContextHolder.setContext(context);
+        securityContextRepository.saveContext(context, httpRequest, httpResponse);
+
+        HttpSession activeSession = httpRequest.getSession(false);
+        if (redisCacheService != null && user != null && activeSession != null) {
+            redisCacheService.set(
+                    "proctorx:user_active_session:" + user.getId(),
+                    activeSession.getId(),
+                    172800,
+                    java.util.concurrent.TimeUnit.SECONDS
+            );
+        }
+    }
+
     @PostMapping("/Login")
     public ResponseEntity<?> login(@RequestBody Map<String, Object> request,
                                    HttpServletRequest httpRequest,
@@ -376,10 +440,7 @@ public class AuthController {
                                 "concurrentLoginBlocked", true
                         ));
                     } else {
-                        // Invalidate previous session in Redis
-                        redisCacheService.delete("proctorx:session:sessions:" + existingSessionId);
-                        redisCacheService.delete("proctorx:session:sessions:expires:" + existingSessionId);
-                        redisCacheService.delete(activeKey);
+                        revokeExistingSessionIfDifferent(existing.getId(), httpRequest);
                     }
                 } else {
                     redisCacheService.delete(activeKey);
@@ -395,24 +456,8 @@ public class AuthController {
                     )
             );
 
-            // Prevent session fixation by rotating JSESSIONID after authentication
-            if (httpRequest.getSession(false) != null) {
-                httpRequest.changeSessionId();
-            }
-
-            // Explicitly set in security context and save to HTTP session repository
-            SecurityContext context = SecurityContextHolder.createEmptyContext();
-            context.setAuthentication(authentication);
-            SecurityContextHolder.setContext(context);
-            securityContextRepository.saveContext(context, httpRequest, httpResponse);
-
             AuthEntity user = authService.findByEmail(email);
-
-            // Register current session in Redis
-            if (redisCacheService != null && httpRequest.getSession(false) != null) {
-                String sessionId = httpRequest.getSession(false).getId();
-                redisCacheService.set("proctorx:user_active_session:" + user.getId(), sessionId, 172800, java.util.concurrent.TimeUnit.SECONDS);
-            }
+            establishAuthenticatedSession(authentication, user, httpRequest, httpResponse);
 
             return ResponseEntity.ok(formatUserResponse(user));
         } catch (org.springframework.security.core.AuthenticationException ex) {
@@ -420,6 +465,43 @@ public class AuthController {
                     "message", "Invalid email or password. Please verify your credentials or reset your password."
             ));
         }
+    }
+
+    @PostMapping("/auth/oauth/exchange")
+    public ResponseEntity<?> exchangeOAuthCode(@RequestBody Map<String, String> payload,
+                                               HttpServletRequest httpRequest,
+                                               HttpServletResponse httpResponse) {
+        String code = payload != null && payload.get("code") != null ? payload.get("code").trim() : "";
+        if (code.isEmpty() || redisCacheService == null) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("message", "OAuth exchange code is missing or expired."));
+        }
+
+        String codeKey = "proctorx:oauth_code:" + code;
+        String email = redisCacheService.get(codeKey, String.class);
+        if (email == null || email.isBlank()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("message", "Google authentication code expired or already used. Please try again."));
+        }
+        redisCacheService.delete(codeKey);
+
+        AuthEntity user = authService.findByEmail(email.trim());
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("message", "Authenticated Google user record was not found."));
+        }
+
+        revokeExistingSessionIfDifferent(user.getId(), httpRequest);
+
+        String roleName = user.getRole() != null ? user.getRole().name() : "STUDENT";
+        Authentication authentication = new UsernamePasswordAuthenticationToken(
+                user.getEmail(),
+                null,
+                List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_" + roleName))
+        );
+        establishAuthenticatedSession(authentication, user, httpRequest, httpResponse);
+
+        return ResponseEntity.ok(formatUserResponse(user));
     }
 
     @PostMapping("/auth/forgot-password")

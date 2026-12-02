@@ -1,8 +1,8 @@
-import { useReducer, useState, useEffect } from "react";
+import { useReducer, useState, useEffect, useRef } from "react";
 import { useDispatch } from "react-redux";
 import { loginSuccess } from "../../shared/state/AuthSlice";
 import { useNavigate, useLocation, Link } from "react-router-dom";
-import Client, { formatApiError, GOOGLE_AUTH_URL } from "../../shared/api/Client";
+import Client, { fetchCsrfToken, formatApiError, GOOGLE_AUTH_URL } from "../../shared/api/Client";
 import Logo from "../../shared/components/Logo";
 import ServerAwakeningScreen from "../../shared/components/ServerAwakeningScreen";
 import InstancedMeshBackground from "../../shared/components/InstancedMeshBackground";
@@ -71,6 +71,8 @@ export default function Login() {
       if (coldStartTimer) clearTimeout(coldStartTimer);
       setShowAwakening(false);
 
+      await fetchCsrfToken();
+
       dispatch(
         loginSuccess({
           ...res.data,
@@ -111,21 +113,29 @@ export default function Login() {
     }
   }
 
+  const oauthHandledRef = useRef(false);
+
   function loginWithGoogle() {
     window.location.href = GOOGLE_AUTH_URL;
   }
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get("oauth") === "true") {
+    const oauthCode = params.get("oauthCode");
+    if (oauthCode && !oauthHandledRef.current) {
+      oauthHandledRef.current = true;
+      exchangeOAuthCode(oauthCode);
+    } else if (params.get("oauth") === "true" && !oauthHandledRef.current) {
+      oauthHandledRef.current = true;
       checkSession();
     }
   }, [location.search]);
 
-  async function checkSession() {
+  async function exchangeOAuthCode(code) {
     try {
       setCheckingAuth(true);
-      const res = await Client.get("/me");
+      const res = await Client.post("/auth/oauth/exchange", { code });
+      await fetchCsrfToken();
 
       dispatch(
         loginSuccess({
@@ -134,7 +144,30 @@ export default function Login() {
         })
       );
 
-      navigate("/dashboard");
+      navigate("/dashboard", { replace: true });
+    } catch (err) {
+      const msg = formatApiError(err);
+      setError(msg || "Google authentication could not be completed.");
+      if (err.isOffline) setIsOffline(true);
+    } finally {
+      setCheckingAuth(false);
+    }
+  }
+
+  async function checkSession() {
+    try {
+      setCheckingAuth(true);
+      const res = await Client.get("/me");
+      await fetchCsrfToken();
+
+      dispatch(
+        loginSuccess({
+          ...res.data,
+          user: res.data.email
+        })
+      );
+
+      navigate("/dashboard", { replace: true });
     } catch (err) {
       const msg = formatApiError(err);
       setError(msg || "Google authentication could not be completed.");
