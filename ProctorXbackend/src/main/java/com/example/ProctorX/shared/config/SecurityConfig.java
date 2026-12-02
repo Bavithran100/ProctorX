@@ -243,11 +243,17 @@ public class SecurityConfig {
                         })
                 )
 
-                // Enforce server-session CSRF validation across all mutating /api/** endpoints
+                // Enforce server-session CSRF on all authenticated /api/** endpoints.
+                // Unauthenticated JSON auth entry endpoints are excluded so visitors do not get pre-login JSESSIONIDs.
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(csrfTokenRepository)
                         .csrfTokenRequestHandler(requestHandler)
                         .ignoringRequestMatchers(
+                                "/api/Login",
+                                "/api/Register",
+                                "/api/auth/forgot-password",
+                                "/api/auth/reset-password",
+                                "/api/auth/oauth/exchange",
                                 "/oauth2/**",
                                 "/login/oauth2/**"
                         )
@@ -279,6 +285,7 @@ public class SecurityConfig {
                                 "/api/auth/forgot-password",
                                 "/api/auth/validate-reset-token",
                                 "/api/auth/reset-password",
+                                "/api/auth/oauth/exchange",
                                 "/api/public/**",
                                 "/api/organizations",
                                 "/oauth2/**",

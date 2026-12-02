@@ -23,7 +23,19 @@ export const BACKEND_URL = API_BASE_URL.startsWith("http")
   ? API_BASE_URL.replace(/\/api$/, "")
   : (typeof window !== "undefined" ? window.location.origin : "");
 
-export const GOOGLE_AUTH_URL = `${BACKEND_URL}/oauth2/authorization/google`;
+/**
+ * Google OAuth2 authorization initiates and returns on the backend origin matching Google Cloud Console
+ * redirect URIs, then exchanges a short-lived one-time Redis code over /api/auth/oauth/exchange so
+ * the final SameSite=Lax HttpOnly JSESSIONID is issued on the Vercel same-origin domain.
+ */
+export const OAUTH_BACKEND_URL = (
+  import.meta.env.VITE_OAUTH_BACKEND_URL ||
+  (typeof window !== "undefined" && window.location.hostname !== "localhost" && !window.location.hostname.includes("127.0.0.1")
+    ? "https://proctorx-0zeg.onrender.com"
+    : "http://localhost:9080")
+).replace(/\/+$/, "");
+
+export const GOOGLE_AUTH_URL = `${OAUTH_BACKEND_URL}/oauth2/authorization/google`;
 
 export const FRONTEND_URL = (
   import.meta.env.VITE_FRONTEND_URL ||
@@ -36,6 +48,17 @@ export function clearCsrfToken() {
   memoryCsrfToken = null;
 }
 
+function isPreAuthCsrfExemptUrl(url = "") {
+  return (
+    url.includes("/Login") ||
+    url.includes("/Register") ||
+    url.includes("/auth/forgot-password") ||
+    url.includes("/auth/reset-password") ||
+    url.includes("/auth/oauth/exchange") ||
+    url.includes("/auth/csrf")
+  );
+}
+
 const Client = axios.create({
   baseURL: API_BASE_URL,
   headers: {
@@ -46,7 +69,7 @@ const Client = axios.create({
 });
 
 /**
- * Fetch a fresh CSRF token bound to the HttpOnly JSESSIONID cookie and store it strictly in JS memory.
+ * Fetch a fresh CSRF token from an active authenticated HttpSession and store it strictly in JS memory.
  * Concurrent calls coalesce onto a single GET /api/auth/csrf request.
  */
 export async function fetchCsrfToken(timeout = 4000) {
@@ -57,6 +80,10 @@ export async function fetchCsrfToken(timeout = 4000) {
   csrfRefreshPromise = (async () => {
     try {
       const response = await Client.get("/auth/csrf", { timeout });
+      if (response.data?.active === false) {
+        memoryCsrfToken = null;
+        return null;
+      }
       if (response.data?.token) {
         memoryCsrfToken = response.data.token;
         return memoryCsrfToken;
@@ -79,7 +106,7 @@ Client.interceptors.request.use(
   async (config) => {
     const method = config.method ? config.method.toUpperCase() : "GET";
     const url = config.url || "";
-    if (["POST", "PUT", "DELETE", "PATCH"].includes(method) && !url.includes("/auth/csrf")) {
+    if (["POST", "PUT", "DELETE", "PATCH"].includes(method) && !isPreAuthCsrfExemptUrl(url)) {
       if (!memoryCsrfToken) {
         await fetchCsrfToken();
       }
@@ -99,11 +126,7 @@ Client.interceptors.request.use(
 Client.interceptors.response.use(
   (response) => {
     const url = response.config?.url || "";
-    if (url.includes("/Login")) {
-      // Session state changed; refresh CSRF token for subsequent mutations
-      clearCsrfToken();
-      fetchCsrfToken().catch(() => {});
-    } else if (url.includes("/auth/logout") || url.endsWith("/logout")) {
+    if (url.includes("/Login") || url.includes("/auth/oauth/exchange") || url.includes("/auth/logout") || url.endsWith("/logout")) {
       clearCsrfToken();
     }
     return response;
@@ -126,7 +149,8 @@ Client.interceptors.response.use(
         url.includes("/Login") ||
         url.includes("/Register") ||
         url.includes("/public/") ||
-        url.includes("/auth/csrf");
+        url.includes("/auth/csrf") ||
+        url.includes("/auth/oauth/exchange");
 
       if (!isPublicAuthCall) {
         try {
