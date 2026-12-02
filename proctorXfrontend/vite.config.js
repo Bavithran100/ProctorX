@@ -11,6 +11,23 @@ export default defineConfig({
     format: "es"
   },
   server: {
-    host: true
+    host: true,
+    proxy: {
+      "/api": {
+        target: "http://localhost:9080",
+        changeOrigin: true,
+        xfwd: true
+      },
+      "/oauth2": {
+        target: "http://localhost:9080",
+        changeOrigin: true,
+        xfwd: true
+      },
+      "/login/oauth2": {
+        target: "http://localhost:9080",
+        changeOrigin: true,
+        xfwd: true
+      }
+    }
   }
 })

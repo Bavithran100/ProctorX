@@ -21,13 +21,13 @@ public class RedisSessionConfig {
 
     private static final Logger log = LoggerFactory.getLogger(RedisSessionConfig.class);
 
-    @Value("${server.servlet.session.cookie.same-site:None}")
+    @Value("${server.servlet.session.cookie.same-site:Lax}")
     private String cookieSameSite;
 
     @Value("${server.servlet.session.cookie.secure:true}")
     private boolean cookieSecure;
 
-    @Value("${server.servlet.session.cookie.partitioned:true}")
+    @Value("${server.servlet.session.cookie.partitioned:false}")
     private boolean cookiePartitioned;
 
     @Bean
@@ -83,9 +83,11 @@ public class RedisSessionConfig {
         serializer.setUseHttpOnlyCookie(true);
         // 2 days = 48 hours = 172800 seconds
         serializer.setCookieMaxAge(172800);
-        serializer.setSameSite("None".equalsIgnoreCase(cookieSameSite) ? "None" : "Lax");
+        boolean useSameSiteNone = "None".equalsIgnoreCase(cookieSameSite);
+        serializer.setSameSite(useSameSiteNone ? "None" : "Lax");
         serializer.setUseSecureCookie(cookieSecure);
-        serializer.setPartitioned(cookiePartitioned);
+        // Partitioned (CHIPS) is only valid with SameSite=None; Secure cookies
+        serializer.setPartitioned(useSameSiteNone && cookieSecure && cookiePartitioned);
         return serializer;
     }
 }

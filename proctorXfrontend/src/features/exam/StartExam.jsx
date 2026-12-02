@@ -80,7 +80,7 @@ export default function StartExam() {
   // Load Exam Session
   useEffect(() => {
     if (isVirtual) {
-      Client.get(`/student/exams/${examId}/virtual-start`)
+      Client.post(`/student/exams/${examId}/virtual-start`)
         .then((res) => {
           setExam(res.data.exam);
           setRemainingSeconds(res.data.remainingSeconds);
@@ -92,7 +92,7 @@ export default function StartExam() {
           navigate("/exams/today");
         });
     } else {
-      Client.get(`/student/exams/${examId}/start`)
+      Client.post(`/student/exams/${examId}/start`)
         .then((res) => {
           setExam(res.data.exam);
           syncFromStartResponse(res.data);

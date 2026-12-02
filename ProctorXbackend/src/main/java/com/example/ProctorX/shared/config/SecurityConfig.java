@@ -29,11 +29,11 @@ import org.springframework.security.oauth2.core.user.OAuth2UserAuthority;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.logout.SecurityContextLogoutHandler;
-import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.context.SecurityContextRepository;
-import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
-import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.csrf.CsrfException;
+import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
+import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -62,11 +62,14 @@ public class SecurityConfig {
     @Value("${app.cors.allowed-origins:}")
     private String additionalAllowedOrigins;
 
-    @Value("${server.servlet.session.cookie.same-site:None}")
+    @Value("${server.servlet.session.cookie.same-site:Lax}")
     private String cookieSameSite;
 
     @Value("${server.servlet.session.cookie.secure:true}")
     private boolean cookieSecure;
+
+    @Value("${server.servlet.session.cookie.partitioned:false}")
+    private boolean cookiePartitioned;
 
     // ===============================
     // CORS CONFIG
@@ -79,10 +82,7 @@ public class SecurityConfig {
                 "http://localhost:5173",
                 "http://localhost:5174",
                 "http://localhost:5175",
-                "http://127.0.0.1:5173",
-                "https://*.vercel.app",
-                "https://proctor-x-frontend.vercel.app",
-                "https://*.onrender.com"
+                "http://127.0.0.1:5173"
         ));
 
         if (frontendUrl != null && !frontendUrl.isBlank()) {
@@ -218,37 +218,40 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
 
-        CookieCsrfTokenRepository csrfTokenRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
-        csrfTokenRepository.setCookiePath("/");
-        csrfTokenRepository.setCookieCustomizer(customizer -> customizer
-                .sameSite("None".equalsIgnoreCase(cookieSameSite) ? "None" : "Lax")
-                .secure(cookieSecure)
-                .path("/")
-        );
+        // Store CSRF secret strictly in server-side Redis HttpSession (not JS-readable cookies).
+        // Frontend holds only the masked token in JS memory and sends it via X-XSRF-TOKEN.
+        HttpSessionCsrfTokenRepository csrfTokenRepository = new HttpSessionCsrfTokenRepository();
+        csrfTokenRepository.setHeaderName("X-XSRF-TOKEN");
 
-        CsrfTokenRequestAttributeHandler requestHandler = new CsrfTokenRequestAttributeHandler();
-        requestHandler.setCsrfRequestAttributeName(null);
+        XorCsrfTokenRequestAttributeHandler requestHandler = new XorCsrfTokenRequestAttributeHandler();
 
         http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
 
-                // REST Exception Handling: return 401 instead of HTML login redirects for APIs
+                // REST Exception Handling: return deterministic JSON 401 / 403 for SPAs
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+                        .accessDeniedHandler((request, response, accessDeniedException) -> {
+                            response.setStatus(HttpStatus.FORBIDDEN.value());
+                            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                            if (accessDeniedException instanceof CsrfException) {
+                                response.getWriter().write("{\"error\":\"CSRF_INVALID\",\"message\":\"Invalid or missing CSRF token.\"}");
+                            } else {
+                                response.getWriter().write("{\"error\":\"FORBIDDEN\",\"message\":\"Access denied.\"}");
+                            }
+                            response.getWriter().flush();
+                        })
                 )
 
-                // Single-Page Application CSRF Configuration
+                // Enforce server-session CSRF validation across all mutating /api/** endpoints
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(csrfTokenRepository)
                         .csrfTokenRequestHandler(requestHandler)
                         .ignoringRequestMatchers(
-                                "/api/**",
-                                "/logout",
                                 "/oauth2/**",
                                 "/login/oauth2/**"
                         )
                 )
-                .addFilterAfter(new CsrfCookieFilter(), BasicAuthenticationFilter.class)
 
                 // Session Management
                 .sessionManagement(session -> session
@@ -332,19 +335,21 @@ public class SecurityConfig {
                             }
                             SecurityContextHolder.clearContext();
 
+                            boolean useSameSiteNone = "None".equalsIgnoreCase(cookieSameSite);
                             ResponseCookie jsessionCookie = ResponseCookie.from("JSESSIONID", "")
                                     .path("/")
                                     .maxAge(0)
                                     .httpOnly(true)
-                                    .sameSite("None".equalsIgnoreCase(cookieSameSite) ? "None" : "Lax")
+                                    .sameSite(useSameSiteNone ? "None" : "Lax")
                                     .secure(cookieSecure)
+                                    .partitioned(useSameSiteNone && cookieSecure && cookiePartitioned)
                                     .build();
 
                             ResponseCookie xsrfCookie = ResponseCookie.from("XSRF-TOKEN", "")
                                     .path("/")
                                     .maxAge(0)
                                     .httpOnly(false)
-                                    .sameSite("None".equalsIgnoreCase(cookieSameSite) ? "None" : "Lax")
+                                    .sameSite(useSameSiteNone ? "None" : "Lax")
                                     .secure(cookieSecure)
                                     .build();
 

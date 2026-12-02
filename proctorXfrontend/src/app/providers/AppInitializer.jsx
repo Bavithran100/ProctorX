@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useDispatch } from "react-redux";
 import { loginSuccess, logout } from "../../shared/state/AuthSlice";
-import Client from "../../shared/api/Client";
+import Client, { fetchCsrfToken } from "../../shared/api/Client";
 
 export default function AppInitializer({ children }) {
   const dispatch = useDispatch();
@@ -10,6 +10,7 @@ export default function AppInitializer({ children }) {
     async function fetchData() {
       try {
         const res = await Client.get("/me", { timeout: 3500 });
+        await fetchCsrfToken(3000);
         if (res.data) {
           dispatch(
             loginSuccess({
@@ -19,12 +20,8 @@ export default function AppInitializer({ children }) {
           );
         }
       } catch {
-        // Fetch CSRF token for unauthenticated visitor (with quick timeout)
-        try {
-          await Client.get("/auth/csrf", { timeout: 2500 });
-        } catch {
-          // ignore if backend offline
-        }
+        // Fetch CSRF token in memory for unauthenticated visitor (with quick timeout)
+        await fetchCsrfToken(2500);
         dispatch(logout());
       }
     }
