@@ -1,11 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useSelector } from "react-redux";
 import { motion as Motion } from "framer-motion";
 import { useNavigate, Link } from "react-router-dom";
 import Logo from "../../shared/components/Logo";
 import CompetencyRadar from "../adaptive/components/CompetencyRadar";
 import usePageMeta from "../../shared/hooks/usePageMeta";
-import InstancedMeshBackground from "../../shared/components/InstancedMeshBackground";
 import "./landing.css";
 
 const fadeUp = {
@@ -202,19 +201,62 @@ export default function Landing() {
   const [activeTab, setActiveTab] = useState("arena");
   const [activePipelineStep, setActivePipelineStep] = useState(0);
   const [selectedLanguage, setSelectedLanguage] = useState("python");
+  const [activeSection, setActiveSection] = useState("hero");
+  const [isScrolled, setIsScrolled] = useState(false);
 
   usePageMeta({
     title: "AlgoCortex | Cognitive Adaptive Assessment & High-Integrity Evaluation Cloud",
     description: "The autonomous cognitive assessment platform for universities and engineering teams. Features on-device AI proctoring, 1ms WebAssembly code execution, and 20-D cognitive diagnostics."
   });
 
+  useEffect(() => {
+    const onScroll = () => {
+      setIsScrolled(window.scrollY > 24);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
+    const sections = Array.from(document.querySelectorAll("[data-three-shape]"));
+    const observer = new IntersectionObserver(
+      (entries) => {
+        // Pick the visible section with the largest intersection ratio
+        let bestEntry = null;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            if (!bestEntry || entry.intersectionRatio > bestEntry.intersectionRatio) {
+              bestEntry = entry;
+            }
+          }
+        }
+        if (bestEntry) {
+          const shape = bestEntry.target.getAttribute("data-three-shape");
+          if (shape) {
+            setActiveSection(shape);
+            window.dispatchEvent(new CustomEvent("proctorx:3d-state", { detail: { shape } }));
+          }
+        }
+      },
+      { threshold: [0.18, 0.35, 0.55] }
+    );
+
+    sections.forEach((sec) => observer.observe(sec));
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      observer.disconnect();
+    };
+  }, []);
+
+  const handlePipelineStepSelect = (index) => {
+    setActivePipelineStep(index);
+    window.dispatchEvent(
+      new CustomEvent("proctorx:3d-state", { detail: { shape: "pipeline", pipelineStage: index } })
+    );
+  };
+
   const currentPipeline = PIPELINE_NODES[activePipelineStep];
 
   return (
     <div className="modern-landing">
-      {/* Full-Screen Three.js InstancedMesh Mathematical Wave Dynamics */}
-      <InstancedMeshBackground fullscreen={true} opacity={0.88} />
-
       {/* Top Announcement Banner (Render.com Style) */}
       <div className="top-announcement-banner">
         <span className="announcement-badge">ANNOUNCING ALGOCORTEX 2.0</span>
@@ -224,35 +266,37 @@ export default function Landing() {
         </span>
       </div>
 
-      {/* Navigation Bar */}
-      <header className="modern-nav">
-        <Logo size="md" />
-        <nav className="modern-nav-links">
-          <a href="#pipeline">Architecture</a>
-          <a href="#telemetry">Engine Telemetry</a>
-          <a href="#pillars">Integrity Model</a>
-          <a href="#features">Features</a>
-          <a href="#benchmarks">Benchmarks</a>
-          {isAuthenticated ? (
-            <button className="btn-nav-primary" onClick={() => navigate("/dashboard")}>
-              Go to Workspace →
-            </button>
-          ) : (
-            <>
-              <button className="btn-nav-ghost" onClick={() => navigate("/login")}>
-                Sign In
+      {/* Sticky Glass Navigation Bar */}
+      <header className={`modern-nav ${isScrolled ? "scrolled" : ""}`}>
+        <div className="modern-nav-inner">
+          <Logo size="md" />
+          <nav className="modern-nav-links">
+            <a href="#pipeline" className={activeSection === "pipeline" ? "active" : ""}>Architecture</a>
+            <a href="#pillars" className={activeSection === "pillars" ? "active" : ""}>Integrity Model</a>
+            <a href="#telemetry" className={activeSection === "telemetry" ? "active" : ""}>Engine Telemetry</a>
+            <a href="#features" className={activeSection === "features" ? "active" : ""}>Features</a>
+            <a href="#benchmarks" className={activeSection === "benchmarks" ? "active" : ""}>Benchmarks</a>
+            {isAuthenticated ? (
+              <button className="btn-nav-primary" onClick={() => navigate("/dashboard")}>
+                Go to Workspace →
               </button>
-              <button className="btn-nav-primary" onClick={() => navigate("/register")}>
-                Get Started Free
-              </button>
-            </>
-          )}
-        </nav>
+            ) : (
+              <>
+                <button className="btn-nav-ghost" onClick={() => navigate("/login")}>
+                  Sign In
+                </button>
+                <button className="btn-nav-primary" onClick={() => navigate("/register")}>
+                  Get Started Free
+                </button>
+              </>
+            )}
+          </nav>
+        </div>
       </header>
 
       <main style={{ position: "relative", zIndex: 1 }}>
         {/* Hero Section */}
-        <section className="modern-hero">
+        <section className="modern-hero" data-three-shape="hero">
           <div>
             <Motion.div {...fadeUp}>
               <div className="hero-pill">
@@ -289,7 +333,7 @@ export default function Landing() {
         </section>
 
         {/* Render-Style Interactive Architecture Pipeline Box */}
-        <section id="pipeline" style={{ maxWidth: 1160, margin: "20px auto 70px", padding: "0 24px" }}>
+        <section id="pipeline" data-three-shape="pipeline" style={{ maxWidth: 1160, margin: "20px auto 70px", padding: "0 24px" }}>
           <Motion.div
             className="render-pipeline-container"
             initial={{ opacity: 0, y: 24 }}
@@ -319,7 +363,7 @@ export default function Landing() {
                   key={node.step}
                   type="button"
                   className={`pipeline-node-tab ${activePipelineStep === index ? "active" : ""}`}
-                  onClick={() => setActivePipelineStep(index)}
+                  onClick={() => handlePipelineStepSelect(index)}
                 >
                   <div className="pipeline-node-step">
                     <span>{node.icon}</span> {node.step}
@@ -362,7 +406,7 @@ export default function Landing() {
         </section>
 
         {/* 5 Institutional Differentiators: Why AlgoCortex is NOT LeetCode */}
-        <section id="pillars" className="institutional-pillars-section">
+        <section id="pillars" data-three-shape="pillars" className="institutional-pillars-section">
           <Motion.div className="pillars-header" {...fadeUp}>
             <div className="pillars-eyebrow">Institutional Integrity & Developer Truth</div>
             <h2 className="pillars-title">Why AlgoCortex is NOT LeetCode</h2>
@@ -388,7 +432,7 @@ export default function Landing() {
         </section>
 
         {/* Interactive Feature Experience Center (Spacious Full-Width Container) */}
-        <section id="telemetry" className="showcase-section">
+        <section id="telemetry" data-three-shape="telemetry" className="showcase-section">
           <Motion.div
             className="showcase-card"
             initial={{ opacity: 0, y: 30 }}
@@ -802,7 +846,7 @@ public:
         </section>
 
         {/* Full Feature Bento Grid */}
-        <section id="features" className="bento-section">
+        <section id="features" data-three-shape="features" className="bento-section">
           <Motion.div className="section-header-centered" {...fadeUp}>
             <div className="section-eyebrow">Enterprise & Algorithmic Architecture</div>
             <h2 className="section-title">Everything you need for practice, AI evaluation, and mastery.</h2>
@@ -843,7 +887,7 @@ public:
         </section>
 
         {/* Benchmark Stats Strip */}
-        <section id="benchmarks" className="stats-strip-section">
+        <section id="benchmarks" data-three-shape="benchmarks" className="stats-strip-section">
           <Motion.div className="stats-strip-card" {...fadeUp}>
             <div>
               <div className="stats-number">20</div>
@@ -865,7 +909,7 @@ public:
         </section>
 
         {/* Call to Action Banner */}
-        <section className="cta-section">
+        <section className="cta-section" data-three-shape="cta">
           <Motion.div className="cta-banner" {...fadeUp}>
             <h2>Elevate your examination integrity and algorithmic skills today.</h2>
             <p>
