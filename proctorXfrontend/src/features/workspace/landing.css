@@ -2,6 +2,10 @@
    PROCTORX AUTONOMOUS TECHNICAL ASSESSMENT CLOUD (RENDER-INSPIRED AESTHETIC)
    ========================================================================== */
 
+html {
+  scroll-behavior: smooth;
+}
+
 .modern-landing {
   min-height: 100vh;
   background-color: transparent;
@@ -11,7 +15,7 @@
   background-size: 32px 32px;
   color: #F8FAFC;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  overflow-x: hidden;
+  overflow-x: clip;
   position: relative;
 }
 
@@ -55,23 +59,38 @@
   display: inline-block;
 }
 
-/* Header Navigation */
+/* Sticky Glass Header Navigation */
 .modern-nav {
-  height: 76px;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  width: 100%;
+  background: rgba(7, 9, 14, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.modern-nav.scrolled {
+  background: rgba(7, 9, 14, 0.92);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.38);
+}
+
+.modern-nav-inner {
+  height: 74px;
   max-width: 1240px;
   margin: 0 auto;
   padding: 0 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  position: relative;
-  z-index: 20;
 }
 
 .modern-nav-links {
   display: flex;
   align-items: center;
-  gap: 28px;
+  gap: 24px;
 }
 
 .modern-nav-links a {
@@ -79,11 +98,23 @@
   text-decoration: none;
   font-size: 14px;
   font-weight: 500;
-  transition: color 0.2s ease;
+  padding: 6px 10px;
+  border-radius: 6px;
+  transition: color 0.2s ease, background 0.2s ease;
 }
 
-.modern-nav-links a:hover {
+.modern-nav-links a:hover,
+.modern-nav-links a.active {
   color: #F8FAFC;
+  background: rgba(99, 102, 241, 0.14);
+}
+
+#pipeline,
+#pillars,
+#telemetry,
+#features,
+#benchmarks {
+  scroll-margin-top: 88px;
 }
 
 .nav-actions {

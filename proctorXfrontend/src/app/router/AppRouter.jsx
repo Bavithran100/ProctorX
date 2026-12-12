@@ -1,5 +1,7 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, Navigate, BrowserRouter, useLocation } from "react-router-dom";
+import { Routes, Route, Navigate, BrowserRouter, useLocation, Outlet } from "react-router-dom";
+import { motion as Motion } from "framer-motion";
+import ProctorXThreeBackground from "../../shared/components/ProctorXThreeBackground";
 import Landing from "../../features/workspace/Landing";
 import Login from "../../features/workspace/Login";
 import Register from "../../features/workspace/Register";
@@ -155,18 +157,47 @@ function ProtectedRoute({ children, allowedRoles, requireApproval = true, featur
   return children;
 }
 
+function PublicThreeLayout() {
+  const location = useLocation();
+  const shapeByPath = {
+    "/": "hero",
+    "/login": "login",
+    "/register": "register",
+    "/forgot-password": "login",
+    "/reset-password": "login"
+  };
+  const initialShape = shapeByPath[location.pathname] || "hero";
+
+  return (
+    <>
+      <ProctorXThreeBackground initialShape={initialShape} />
+      <Motion.div
+        key={location.pathname}
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+        style={{ position: "relative", zIndex: 1 }}
+      >
+        <Outlet />
+      </Motion.div>
+    </>
+  );
+}
+
 export default function AppRouter() {
   const { role } = useSelector(state => state.auth);
 
   return (
     <BrowserRouter>
       <Routes>
-        {/* Public Routes */}
-        <Route path="/" element={<Landing />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
+        {/* Public Showcase & Auth Routes with Persistent Morphing Three.js Engine */}
+        <Route element={<PublicThreeLayout />}>
+          <Route path="/" element={<Landing />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
+        </Route>
         <Route path="/u/:username" element={<PublicProfile />} />
         <Route path="/profile/:username" element={<PublicProfile />} />
 
